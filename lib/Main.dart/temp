@@ -1,1 +1,3001 @@
+```dart
+// 10th Study Vibe - Complete Single-File Flutter App (Made by Infinity)
+// Upload this file to: lib/main.dart in your GitHub repo
 
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
+import 'dart:math';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:hive_flutter/hive_flutter.dart';
+import 'package:http/http.dart' as http;
+import 'package:provider/provider.dart';
+import 'package:syncfusion_flutter_pdfviewer/pdfviewer.dart';
+import 'package:timezone/data/latest.dart' as tz;
+import 'package:timezone/timezone.dart' as tz;
+
+// ==================== main.dart ====================
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Hive.initFlutter();
+  await NotificationService.init();
+
+  final settingsProvider = AppSettingsProvider();
+  final plannerProvider = PlannerProvider();
+  final pomodoroProvider = PomodoroProvider();
+  final quizProvider = QuizProvider();
+  final notesProvider = NotesProvider();
+
+  await Future.wait([
+    settingsProvider.init(),
+    plannerProvider.init(),
+    pomodoroProvider.init(),
+    quizProvider.init(),
+    notesProvider.init(),
+  ]);
+
+  runApp(
+    MultiProvider(
+      providers: [
+        ChangeNotifierProvider.value(value: settingsProvider),
+        ChangeNotifierProvider.value(value: plannerProvider),
+        ChangeNotifierProvider.value(value: pomodoroProvider),
+        ChangeNotifierProvider.value(value: quizProvider),
+        ChangeNotifierProvider.value(value: notesProvider),
+      ],
+      child: const StudyVibeApp(),
+    ),
+  );
+}
+
+class StudyVibeApp extends StatelessWidget {
+  const StudyVibeApp({super.key});
+  @override
+  Widget build(BuildContext context) {
+    final appName = context.watch<AppSettingsProvider>().appName;
+    return MaterialApp(
+      title: appName,
+      debugShowCheckedModeBanner: false,
+      theme: AppTheme.darkTheme,
+      darkTheme: AppTheme.darkTheme,
+      themeMode: ThemeMode.dark,
+      home: const SplashScreen(),
+    );
+  }
+}
+
+// ==================== config/api_config.dart ====================
+class ApiConfig {
+  // Paste your free Gemini API key from https://aistudio.google.com/apikey
+  static const String geminiApiKey = 'YOUR_GEMINI_API_KEY_HERE';
+}
+
+// ==================== config/app_config.dart ====================
+class AppConfig {
+  static const String defaultAppName = '10th Study Vibe';
+  static const String settingsBoxName = 'app_settings_box';
+  static const String appNameKey = 'custom_app_name';
+  static final DateTime defaultBoardExamDate = DateTime(2027, 2, 20);
+  static const String verificationNote =
+      'Important: Always verify AI Doubt Solver answers and Study Guide content '
+      'with your Balbharati textbooks or a school teacher.';
+}
+
+// ==================== theme/app_theme.dart ====================
+class AppTheme {
+  static const Color primary = Color(0xFF6366F1);
+  static const Color secondary = Color(0xFF14B8A6);
+  static const Color background = Color(0xFF0F172A);
+  static const Color surface = Color(0xFF1E293B);
+  static const Color accent = Color(0xFFF59E0B);
+  static const Color textPrimary = Color(0xFFF8FAFC);
+  static const Color textSecondary = Color(0xFF94A3B8);
+
+  static ThemeData get darkTheme {
+    return ThemeData(
+      useMaterial3: true,
+      brightness: Brightness.dark,
+      scaffoldBackgroundColor: background,
+      colorScheme: const ColorScheme.dark(
+        primary: primary,
+        secondary: secondary,
+        tertiary: accent,
+        surface: surface,
+        onPrimary: Colors.white,
+        onSecondary: Colors.black,
+        onSurface: textPrimary,
+      ),
+      appBarTheme: const AppBarTheme(
+        backgroundColor: background,
+        foregroundColor: textPrimary,
+        elevation: 0,
+        centerTitle: false,
+      ),
+      navigationBarTheme: NavigationBarThemeData(
+        backgroundColor: surface,
+        indicatorColor: primary.withAlpha(60),
+        labelTextStyle: WidgetStateProperty.all(
+          const TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
+        ),
+      ),
+      drawerTheme: const DrawerThemeData(backgroundColor: background),
+      elevatedButtonTheme: ElevatedButtonThemeData(
+        style: ElevatedButton.styleFrom(
+          backgroundColor: primary,
+          foregroundColor: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+        ),
+      ),
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: surface,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(color: textSecondary.withAlpha(80)),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: const BorderSide(color: primary, width: 2),
+        ),
+      ),
+    );
+  }
+}
+
+// ==================== data/daily_tests_data.dart ====================
+class TestQuestion {
+  final String question;
+  final List<String> options;
+  final int correctIndex;
+  final int marks;
+  final String solution;
+
+  const TestQuestion({
+    required this.question,
+    required this.options,
+    required this.correctIndex,
+    required this.marks,
+    required this.solution,
+  });
+}
+
+class TranslationItem {
+  final String marathi;
+  final String englishAnswer;
+  final String grammarTip;
+
+  const TranslationItem({
+    required this.marathi,
+    required this.englishAnswer,
+    required this.grammarTip,
+  });
+}
+
+class DailyTestsData {
+  // 2 Marks per question: 10 questions (20M) for Maths/Science, 25 questions (50M) for Languages
+  static List<TestQuestion> getDailyTest(String subjectId, int targetMarks) {
+    final pool = _questionBank[subjectId] ?? _questionBank['english']!;
+    final now = DateTime.now();
+    final seed = now.year * 10000 + now.month * 100 + now.day + subjectId.hashCode;
+    final rand = Random(seed);
+
+    final shuffled = List<TestQuestion>.from(pool)..shuffle(rand);
+    final int count = targetMarks ~/ 2;
+    return List.generate(count, (i) => shuffled[i % shuffled.length]);
+  }
+
+  static const List<TestQuestion> dailyEnglishGrammar = [
+    TestQuestion(
+      question: 'Add a Question Tag: "He works very hard, ___?"',
+      options: ['does he?', 'doesn\'t he?', 'isn\'t he?', 'didn\'t he?'],
+      correctIndex: 1,
+      marks: 2,
+      solution: 'Simple present tense positive verb "works" takes negative tag "doesn\'t he?".',
+    ),
+    TestQuestion(
+      question: 'Change the Voice: "The teacher praised the student."',
+      options: [
+        'The student is praised by the teacher.',
+        'The student was praised by the teacher.',
+        'The student has been praised by the teacher.',
+        'The teacher was praised by the student.'
+      ],
+      correctIndex: 1,
+      marks: 2,
+      solution: 'Simple Past Active ("praised") becomes "was/were + V3" -> "was praised".',
+    ),
+    TestQuestion(
+      question: 'Identify the Infinitive: "She wants to become a doctor."',
+      options: ['wants', 'to become', 'a doctor', 'She'],
+      correctIndex: 1,
+      marks: 2,
+      solution: '"to + base verb" ("to become") is the infinitive.',
+    ),
+    TestQuestion(
+      question: 'Use "Not only... but also": "He is smart and hardworking."',
+      options: [
+        'He is not only smart but also hardworking.',
+        'Not only he is smart but also hardworking.',
+        'He not only is smart but hardworking also.',
+        'He is smart not only but also hardworking.'
+      ],
+      correctIndex: 0,
+      marks: 2,
+      solution: 'Place "not only" before the first adjective ("smart") and "but also" before the second ("hardworking").',
+    ),
+  ];
+
+  static const List<TranslationItem> marathiToEnglishList = [
+    TranslationItem(marathi: 'मी दररोज सकाळी लवकर उठतो.', englishAnswer: 'I wake up early every morning.', grammarTip: 'Daily habit -> Simple Present Tense.'),
+    TranslationItem(marathi: 'आपण झाडे लावली पाहिजेत.', englishAnswer: 'We should plant trees.', grammarTip: '"पाहिजेत" -> modal verb "should".'),
+    TranslationItem(marathi: 'ती काल शाळेत गेली नाही.', englishAnswer: 'She did not go to school yesterday.', grammarTip: 'Past negative -> did not + V1.'),
+    TranslationItem(marathi: 'प्रामाणिकपणा हे सर्वोत्तम धोरण आहे.', englishAnswer: 'Honesty is the best policy.', grammarTip: 'Famous proverb frequently asked in SSC.'),
+    TranslationItem(marathi: 'मी दहावीच्या परीक्षेची तयारी करत आहे.', englishAnswer: 'I am preparing for the 10th board exam.', grammarTip: 'Ongoing action -> Present Continuous.'),
+    TranslationItem(marathi: 'पुस्तके आपले खरे मित्र आहेत.', englishAnswer: 'Books are our real friends.', grammarTip: 'Plural subject "Books" takes "are".'),
+  ];
+
+  static const Map<String, List<TestQuestion>> _questionBank = {
+    'english': [
+      TestQuestion(
+        question: 'In \'A Teenager\'s Prayer\', what does the poet pray to God for?',
+        options: ['Wealth', 'Help to choose the right path', 'Fame', 'Travel'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'The teenager asks God to guide him onto the right road of life.',
+      ),
+      TestQuestion(
+        question: 'Who is the poet of \'A Teenager\'s Prayer\'?',
+        options: ['J. Morse', 'Robert Frost', 'Rudyard Kipling', 'Walt Whitman'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'J. Morse wrote \'A Teenager\'s Prayer\'.',
+      ),
+      TestQuestion(
+        question: 'In \'Be SMART…!\', what does the letter \'M\' stand for?',
+        options: ['Modern', 'Measurable', 'Meaningful', 'Manageable'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'SMART = Specific, Measurable, Achievable, Realistic, Time-bound.',
+      ),
+      TestQuestion(
+        question: 'Who wrote \'An Encounter of a Special Kind\'?',
+        options: ['Ruskin Bond', 'Tapan Mukherji', 'R. K. Narayan', 'Sudha Murty'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'Tapan Mukherji wrote about rescuing the injured baby langur.',
+      ),
+      TestQuestion(
+        question: 'In \'Basketful of Moonlight\', what does the child ask the moon to give him?',
+        options: ['Stars', 'Seeds of moonlight', 'A lantern', 'Silver coins'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'The child asks for basketfuls of seeds of moonlight to light his father\'s dark path.',
+      ),
+      TestQuestion(
+        question: 'In \'His First Flight\', why was the young seagull afraid to fly?',
+        options: ['He was injured', 'He thought his wings wouldn\'t support him', 'It was raining', 'He couldn\'t see'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'The young seagull lacked confidence that his wings would support him over the sea.',
+      ),
+      TestQuestion(
+        question: 'Who wrote the poem \'You Start Dying Slowly…\'?',
+        options: ['Pablo Neruda', 'William Blake', 'John Keats', 'W. B. Yeats'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'Pablo Neruda is the poet of \'You Start Dying Slowly…\'.',
+      ),
+      TestQuestion(
+        question: 'In \'The Boy who Broke The Bank\', who was the sweeper boy?',
+        options: ['Sitaram', 'Nathu', 'Ganpat', 'Deep Chand'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'Nathu was the sweeper boy at Pipalnagar Bank.',
+      ),
+      TestQuestion(
+        question: 'Who is the poet of the humorous poem \'The Twins\'?',
+        options: ['Henry Sambrooke Leigh', 'Lewis Carroll', 'Edward Lear', 'Ogden Nash'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'Henry Sambrooke Leigh wrote \'The Twins\'.',
+      ),
+      TestQuestion(
+        question: '\'An Epitome of Courage\' is about which famous scientist?',
+        options: ['Albert Einstein', 'Dr. Stephen Hawking', 'Isaac Newton', 'C. V. Raman'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'The lesson celebrates Dr. Stephen Hawking\'s courage despite ALS.',
+      ),
+      TestQuestion(
+        question: 'Who is the author of the novel \'Swami and Friends\'?',
+        options: ['Mulk Raj Anand', 'R. K. Narayan', 'Vikram Seth', 'Ruskin Bond'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'R. K. Narayan wrote \'Swami and Friends\'.',
+      ),
+      TestQuestion(
+        question: 'Which international body designates World Heritage Sites?',
+        options: ['WHO', 'UNESCO', 'UNICEF', 'IMF'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'UNESCO designates and protects World Heritage Sites.',
+      ),
+      TestQuestion(
+        question: 'Who wrote the inspirational poem \'If…\'?',
+        options: ['Rudyard Kipling', 'Robert Frost', 'John Milton', 'William Wordsworth'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'Rudyard Kipling wrote \'If…\' as advice to his son.',
+      ),
+      TestQuestion(
+        question: 'Who is the author of \'A Lesson in Life from a Beggar\'?',
+        options: ['Sudha Murty', 'Arundhati Roy', 'Anita Desai', 'Kiran Desai'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'Sudha Murty wrote about Meena and the cheerful beggar.',
+      ),
+      TestQuestion(
+        question: 'Who wrote \'Stopping by Woods on a Snowy Evening\'?',
+        options: ['Robert Frost', 'Walt Whitman', 'Emily Dickinson', 'W. H. Auden'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'Robert Frost wrote \'Stopping by Woods on a Snowy Evening\'.',
+      ),
+      TestQuestion(
+        question: '\'Let us March!\' is the Nobel Peace Prize speech of:',
+        options: ['Malala Yousafzai', 'Kailash Satyarthi', 'Nelson Mandela', 'Dalai Lama'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'Kailash Satyarthi delivered \'Let us March!\' in 2014.',
+      ),
+      TestQuestion(
+        question: 'In \'The Alchemy of Nature\', what do hibiscus flowers teach us?',
+        options: ['To live life to its fullest even if short', 'To grow tall', 'To save water', 'To bloom only in winter'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'A hibiscus blooms for a single day yet lives in full splendour.',
+      ),
+      TestQuestion(
+        question: 'What was Bholi\'s real name in the lesson \'Bholi\'?',
+        options: ['Radha', 'Sulekha', 'Champa', 'Mangla'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'Bholi\'s real name was Sulekha.',
+      ),
+      TestQuestion(
+        question: 'Which figure of speech is prominent in \'O Captain! My Captain!\'?',
+        options: ['Simile', 'Apostrophe', 'Pun', 'Onomatopoeia'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'Directly addressing a dead/absent person is Apostrophe.',
+      ),
+      TestQuestion(
+        question: 'Mary Kom belongs to which Indian state?',
+        options: ['Assam', 'Manipur', 'Mizoram', 'Nagaland'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'Unbeatable Super Mom Mary Kom hails from Manipur.',
+      ),
+      TestQuestion(
+        question: 'Add a Question Tag: \'She sings well, ___?\'',
+        options: ['does she?', 'doesn\'t she?', 'isn\'t she?', 'didn\'t she?'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'Positive simple present verb \'sings\' takes negative tag \'doesn\'t she?\'.',
+      ),
+      TestQuestion(
+        question: 'Change the Voice: \'Rohan wrote a letter.\'',
+        options: ['A letter is written by Rohan.', 'A letter was written by Rohan.', 'A letter has been written by Rohan.', 'Rohan was written a letter.'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'Simple Past Active (\'wrote\') -> \'was written\'.',
+      ),
+      TestQuestion(
+        question: 'Identify the Infinitive: \'He tried to solve the puzzle.\'',
+        options: ['tried', 'to solve', 'the puzzle', 'He'],
+        correctIndex: 1,
+        marks: 2,
+        solution: '\'to + base verb\' (\'to solve\') is the infinitive.',
+      ),
+      TestQuestion(
+        question: 'Choose the correct degree: \'Mount Everest is the ___ peak.\'',
+        options: ['high', 'higher', 'highest', 'most high'],
+        correctIndex: 2,
+        marks: 2,
+        solution: 'Superlative degree with \'the\' takes \'highest\'.',
+      ),
+      TestQuestion(
+        question: 'Identify the Gerund: \'Swimming is a good exercise.\'',
+        options: ['Swimming', 'is', 'good', 'exercise'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'A verb+ing functioning as a noun (\'Swimming\') is a Gerund.',
+      ),
+    ],
+    'maths_1': [
+      TestQuestion(
+        question: 'Value of determinant |3  2; 4  5| is:',
+        options: ['7', '23', '-7', '15'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'D = (3×5) - (2×4) = 15 - 8 = 7.',
+      ),
+      TestQuestion(
+        question: 'For simultaneous equations x + y = 5 and x - y = 1, value of x is:',
+        options: ['2', '3', '4', '1'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'Adding both: 2x = 6 -> x = 3.',
+      ),
+      TestQuestion(
+        question: 'If roots of a quadratic equation are real and equal, then Δ (b² - 4ac) is:',
+        options: ['> 0', '< 0', '= 0', '= 1'],
+        correctIndex: 2,
+        marks: 2,
+        solution: 'When discriminant Δ = 0, roots are real and equal.',
+      ),
+      TestQuestion(
+        question: 'Roots of x² - 5x + 6 = 0 are:',
+        options: ['2 and 3', '-2 and -3', '1 and 6', '-1 and 6'],
+        correctIndex: 0,
+        marks: 2,
+        solution: '(x - 2)(x - 3) = 0 -> x = 2 or x = 3.',
+      ),
+      TestQuestion(
+        question: 'For the A.P. 2, 5, 8, 11..., what is the common difference d?',
+        options: ['2', '3', '4', '5'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'd = t2 - t1 = 5 - 2 = 3.',
+      ),
+      TestQuestion(
+        question: 'Find the 10th term of the A.P. 3, 7, 11, 15...:',
+        options: ['35', '39', '43', '40'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 't10 = a + 9d = 3 + 9(4) = 39.',
+      ),
+      TestQuestion(
+        question: 'If GST rate is 18%, what is the rate of CGST?',
+        options: ['18%', '9%', '6%', '12%'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'CGST = SGST = GST / 2 = 9%.',
+      ),
+      TestQuestion(
+        question: 'If a die is rolled once, probability of getting an even number is:',
+        options: ['1/6', '1/3', '1/2', '2/3'],
+        correctIndex: 2,
+        marks: 2,
+        solution: 'Even outcomes = {2, 4, 6} -> P(A) = 3/6 = 1/2.',
+      ),
+      TestQuestion(
+        question: 'Which of the following CANNOT represent a probability?',
+        options: ['2/3', '15%', '0.7', '1.5'],
+        correctIndex: 3,
+        marks: 2,
+        solution: 'Probability always lies between 0 and 1; 1.5 > 1 is impossible.',
+      ),
+      TestQuestion(
+        question: 'In a pie diagram, the sum of all central angles is:',
+        options: ['180°', '270°', '360°', '100°'],
+        correctIndex: 2,
+        marks: 2,
+        solution: 'Total central angle of a circle (pie chart) is 360°.',
+      ),
+    ],
+    'maths_2': [
+      TestQuestion(
+        question: 'If ΔABC ~ ΔPQR and AB/PQ = 2/3, then A(ΔABC)/A(ΔPQR) is:',
+        options: ['2/3', '4/9', '9/4', '3/2'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'Ratio of areas of similar triangles = (2/3)² = 4/9.',
+      ),
+      TestQuestion(
+        question: 'Which of the following is a Pythagorean triplet?',
+        options: ['(3, 4, 6)', '(5, 12, 13)', '(2, 3, 4)', '(6, 8, 11)'],
+        correctIndex: 1,
+        marks: 2,
+        solution: '5² + 12² = 25 + 144 = 169 = 13².',
+      ),
+      TestQuestion(
+        question: 'Diagonal of a square of side 10 cm is:',
+        options: ['10 cm', '10√2 cm', '20 cm', '5√2 cm'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'Diagonal of square = √2 × side = 10√2 cm.',
+      ),
+      TestQuestion(
+        question: 'An angle inscribed in a semicircle is always:',
+        options: ['Acute', 'Obtuse', '90° (Right angle)', '180°'],
+        correctIndex: 2,
+        marks: 2,
+        solution: 'By Inscribed Angle Theorem, angle in a semicircle is 90°.',
+      ),
+      TestQuestion(
+        question: 'Opposite angles of a cyclic quadrilateral are:',
+        options: ['Equal', 'Complementary', 'Supplementary (180°)', '90° each'],
+        correctIndex: 2,
+        marks: 2,
+        solution: 'Sum of opposite angles of a cyclic quadrilateral is 180°.',
+      ),
+      TestQuestion(
+        question: 'How many tangents can be drawn to a circle from a point outside it?',
+        options: ['1', '2', '3', 'Infinite'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'Exactly 2 tangents of equal length can be drawn from an exterior point.',
+      ),
+      TestQuestion(
+        question: 'Distance of point (3, 4) from origin (0, 0) is:',
+        options: ['5', '7', '12', '25'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'Distance = √(3² + 4²) = √25 = 5.',
+      ),
+      TestQuestion(
+        question: 'Midpoint of segment joining (2, 4) and (6, 8) is:',
+        options: ['(4, 6)', '(3, 5)', '(8, 12)', '(2, 2)'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'Midpoint = ((2+6)/2, (4+8)/2) = (4, 6).',
+      ),
+      TestQuestion(
+        question: 'What is the value of sin²θ + cos²θ?',
+        options: ['0', '1', '2', 'tan θ'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'Fundamental identity: sin²θ + cos²θ = 1.',
+      ),
+      TestQuestion(
+        question: 'Formula for curved surface area of a cylinder is:',
+        options: ['πr²h', '2πrh', '2πr(r+h)', '4πr²'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'Curved surface area of cylinder = 2πrh.',
+      ),
+    ],
+    'science_1': [
+      TestQuestion(
+        question: 'What is the SI unit of Universal Gravitational Constant (G)?',
+        options: ['N·m²/kg²', 'm/s²', 'N·kg/m²', 'J/kg'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'From F = G(m1m2)/d², unit of G is N·m²/kg².',
+      ),
+      TestQuestion(
+        question: 'Value of acceleration due to gravity (g) on Earth\'s surface is:',
+        options: ['9.8 m/s²', '6.67 m/s²', '1.6 m/s²', '11.2 m/s²'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'Standard value of g on Earth is 9.8 m/s².',
+      ),
+      TestQuestion(
+        question: 'In Modern Periodic Table, elements are arranged by increasing:',
+        options: ['Atomic mass', 'Atomic number', 'Valency', 'Density'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'Henry Moseley arranged elements by Atomic Number (Z).',
+      ),
+      TestQuestion(
+        question: 'How many groups are present in the Modern Periodic Table?',
+        options: ['7', '8', '18', '16'],
+        correctIndex: 2,
+        marks: 2,
+        solution: 'Modern Periodic Table has 18 vertical groups and 7 periods.',
+      ),
+      TestQuestion(
+        question: 'Rusting of iron is an example of which reaction?',
+        options: ['Reduction', 'Oxidation (Corrosion)', 'Neutralization', 'Displacement'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'Iron reacts with oxygen and moisture to form ferric oxide (oxidation).',
+      ),
+      TestQuestion(
+        question: 'Which rule gives the direction of induced current in a generator?',
+        options: ['Left Hand Rule', 'Fleming\'s Right Hand Rule', 'Thumb Rule', 'Ohm\'s Law'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'Fleming\'s Right Hand Rule gives induced current direction.',
+      ),
+      TestQuestion(
+        question: 'At what temperature does water have maximum density?',
+        options: ['0°C', '4°C', '100°C', '-4°C'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'Due to anomalous behaviour of water, its density is maximum at 4°C.',
+      ),
+      TestQuestion(
+        question: 'Power of a convex lens of focal length 50 cm is:',
+        options: ['+2 D', '-2 D', '+0.5 D', '+5 D'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'f = 0.5 m -> P = 1 / 0.5 = +2 D.',
+      ),
+      TestQuestion(
+        question: 'What is the general formula of Alkanes?',
+        options: ['CnH2n', 'CnH2n+2', 'CnH2n-2', 'CnHn'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'Saturated hydrocarbons (Alkanes) follow CnH2n+2.',
+      ),
+      TestQuestion(
+        question: 'Which orbit is used for weather and communication satellites?',
+        options: ['Low Earth Orbit', 'High Earth (Geostationary) Orbit', 'Medium Orbit', 'Lunar Orbit'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'Geostationary satellites revolve at ~35,780 km in High Earth Orbit.',
+      ),
+    ],
+    'science_2': [
+      TestQuestion(
+        question: 'Who proposed the Theory of Natural Selection?',
+        options: ['Lamarck', 'Charles Darwin', 'Gregor Mendel', 'Hugo de Vries'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'Charles Darwin proposed the Theory of Natural Selection.',
+      ),
+      TestQuestion(
+        question: 'Connecting link between reptiles and mammals is:',
+        options: ['Peripatus', 'Duck-billed platypus', 'Lungfish', 'Archaeopteryx'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'Duck-billed platypus lays eggs like reptiles and has mammary glands like mammals.',
+      ),
+      TestQuestion(
+        question: 'Glycolysis takes place in which part of the cell?',
+        options: ['Mitochondria', 'Cytoplasm', 'Nucleus', 'Ribosome'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'Glycolysis occurs in cytoplasm; Krebs cycle in mitochondria.',
+      ),
+      TestQuestion(
+        question: 'Which cell division occurs in germ cells to form gametes?',
+        options: ['Mitosis', 'Meiosis', 'Binary fission', 'Budding'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'Meiosis reduces chromosome number to half (haploid gametes).',
+      ),
+      TestQuestion(
+        question: 'In humans, fertilization normally takes place in the:',
+        options: ['Uterus', 'Oviduct (Fallopian tube)', 'Ovary', 'Vagina'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'Fertilization occurs in the oviduct (fallopian tube).',
+      ),
+      TestQuestion(
+        question: 'Which of these is a Green Energy source?',
+        options: ['Coal', 'Solar Energy', 'Diesel', 'Natural Gas'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'Solar energy is renewable and pollution-free.',
+      ),
+      TestQuestion(
+        question: 'Largest phylum in Animal Kingdom is:',
+        options: ['Mollusca', 'Arthropoda', 'Chordata', 'Annelida'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'Arthropoda (insects, crabs, spiders) is the largest animal phylum.',
+      ),
+      TestQuestion(
+        question: 'Which bacteria converts milk into yoghurt?',
+        options: ['Rhizobium', 'Lactobacilli', 'Azotobacter', 'E. coli'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'Lactobacilli ferment milk sugar into lactic acid.',
+      ),
+      TestQuestion(
+        question: 'Which hormone for diabetes is produced via biotechnology?',
+        options: ['Adrenaline', 'Insulin', 'Thyroxine', 'Estrogen'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'Human insulin is produced using transgenic bacteria.',
+      ),
+      TestQuestion(
+        question: 'Which helpline number is for child protection in India?',
+        options: ['100', '1098', '101', '108'],
+        correctIndex: 1,
+        marks: 2,
+        solution: '1098 (Childline) is India\'s 24×7 helpline for children.',
+      ),
+    ],
+    'marathi': [
+      TestQuestion(
+        question: '\'जय जय हे भारत देशा\' हे गीत कोणी लिहिले आहे?',
+        options: ['मंगेश पाडगावकर', 'कुसुमाग्रज', 'विंदा करंदीकर', 'ग. दि. माडगूळकर'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'कवी मंगेश पाडगावकर यांनी हे देशभक्तीपर गीत लिहिले आहे.',
+      ),
+      TestQuestion(
+        question: '\'बोलतो मराठी…\' या पाठाच्या लेखिका कोण आहेत?',
+        options: ['डॉ. नीलिमा गुंडी', 'गिरिजा कीर', 'वीणा गवाणकर', 'इंदिरा संत'],
+        correctIndex: 0,
+        marks: 2,
+        solution: '\'बोलतो मराठी…\' हा पाठ डॉ. नीलिमा गुंडी यांनी लिहिला आहे.',
+      ),
+      TestQuestion(
+        question: '\'आजी : कुटुंबाचं आगळ\' या पाठाचे लेखक कोण?',
+        options: ['महेंद्र कदम', 'व. पु. काळे', 'पु. ल. देशपांडे', 'शंकर पाटील'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'महेंद्र कदम यांनी \'आजी : कुटुंबाचं आगळ\' हा पाठ लिहिला आहे.',
+      ),
+      TestQuestion(
+        question: '\'आगळ\' या शब्दाचा अर्थ काय?',
+        options: ['दरवाजाची मजबूत लाकडी कडी', 'अंगण', 'विहीर', 'छप्पर'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'वाड्याचा दरवाजा बंद ठेवण्यासाठी वापरलेला मजबूत लाकडी अडसर म्हणजे आगळ.',
+      ),
+      TestQuestion(
+        question: '\'उत्तमलक्षण\' ही रचना कोणत्या संताची आहे?',
+        options: ['संत तुकाराम', 'समर्थ रामदास', 'संत ज्ञानेश्वर', 'संत नामदेव'],
+        correctIndex: 1,
+        marks: 2,
+        solution: '\'उत्तमलक्षण\' हे संतकाव्य समर्थ रामदास यांच्या दासबोधातून आहे.',
+      ),
+      TestQuestion(
+        question: '\'वसंतहृदय चैत्र\' या पाठाच्या लेखिका कोण?',
+        options: ['दुर्गा भागवत', 'अरुणा ढेरे', 'शांता शेळके', 'सुधा मूर्ती'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'दुर्गा भागवत यांनी \'वसंतहृदय चैत्र\' हा ललित लेख लिहिला आहे.',
+      ),
+      TestQuestion(
+        question: 'स्थूलवाचन \'बालसाहित्यिका : गिरिजा कीर\' च्या लेखिका कोण?',
+        options: ['डॉ. विजया वाड', 'नीलिमा गुंडी', 'मंगला गोडबोले', 'शांता शेळके'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'डॉ. विजया वाड यांनी गिरिजा कीर यांच्यावर हा पाठ लिहिला आहे.',
+      ),
+      TestQuestion(
+        question: '\'वस्तू\' ही कविता कोणी लिहिली आहे?',
+        options: ['द. भा. धामणस्कर', 'कुसुमाग्रज', 'मंगेश पाडगावकर', 'नारायण सुर्वे'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'कवी द. भा. धामणस्कर यांनी \'वस्तू\' ही कविता लिहिली आहे.',
+      ),
+      TestQuestion(
+        question: '\'गवताचे पाते\' या रूपककथेचे लेखक कोण?',
+        options: ['वि. स. खांडेकर', 'पु. ल. देशपांडे', 'द. मा. मिरासदार', 'व्यंकटेश माडगूळकर'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'ज्ञानपीठ विजेते वि. स. खांडेकर यांनी \'गवताचे पाते\' लिहिले आहे.',
+      ),
+      TestQuestion(
+        question: '\'वाट पाहताना\' या पाठाच्या लेखिका कोण?',
+        options: ['अरुणा ढेरे', 'दुर्गा भागवत', 'आसावरी काकडे', 'शांता शेळके'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'अरुणा ढेरे यांनी \'वाट पाहताना\' हा पाठ लिहिला आहे.',
+      ),
+      TestQuestion(
+        question: '\'आश्वासक चित्र\' या कवितेच्या कवयित्री कोण?',
+        options: ['नीरजा', 'इंदिरा संत', 'बहिणाबाई चौधरी', 'शांता शेळके'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'कवयित्री नीरजा यांनी स्त्री-पुरुष समानतेवर \'आश्वासक चित्र\' लिहिले आहे.',
+      ),
+      TestQuestion(
+        question: '\'आप्पांचे पत्र\' या पाठाचे लेखक कोण?',
+        options: ['अरविंद जगताप', 'महेंद्र कदम', 'रमेश मंत्री', 'वि. स. खांडेकर'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'अरविंद जगताप यांनी \'आप्पांचे पत्र\' लिहिले आहे.',
+      ),
+      TestQuestion(
+        question: '\'गोष्ट अरुणिमाची\' ही कोणाच्या जीवनावर आधारित आहे?',
+        options: ['अरुणिमा सिन्हा (एव्हरेस्टवीर)', 'मेरी कोम', 'पी. व्ही. सिंधू', 'कल्पना चावला'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'एव्हरेस्ट सर करणाऱ्या पहिल्या दिव्यांग महिला अरुणिमा सिन्हा यांची गोष्ट.',
+      ),
+      TestQuestion(
+        question: '\'भरतवाक्य\' ही रचना कोणत्या कवीची आहे?',
+        options: ['मोरोपंत', 'संत एकनाथ', 'संत तुकाराम', 'कवी केशवसुत'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'पंडित कवी मोरोपंत यांनी \'भरतवाक्य\' लिहिले आहे.',
+      ),
+      TestQuestion(
+        question: '\'कर्ते सुधारक कर्वे\' हा पाठ कोणावर आधारित आहे?',
+        options: ['महर्षी धोंडो केशव कर्वे', 'महात्मा फुले', 'लोकमान्य टिळक', 'गोपाळ गणेश आगरकर'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'स्त्री शिक्षणाचे जनक महर्षी धोंडो केशव कर्वे यांच्यावर हा पाठ आहे.',
+      ),
+      TestQuestion(
+        question: '\'खोद आणखी थोडेसे\' या कवितेच्या कवयित्री कोण?',
+        options: ['आसावरी काकडे', 'शांता शेळके', 'नीरजा', 'अरुणा ढेरे'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'आसावरी काकडे यांनी \'खोद आणखी थोडेसे\' ही प्रेरणादायी कविता लिहिली आहे.',
+      ),
+      TestQuestion(
+        question: '\'आकाशी झेप घे रे\' ही कविता कोणी लिहिली आहे?',
+        options: ['जगदीश खेबूडकर', 'मंगेश पाडगावकर', 'कुसुमाग्रज', 'बा. भ. बोरकर'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'गीतकार जगदीश खेबूडकर यांनी \'आकाशी झेप घे रे\' लिहिले आहे.',
+      ),
+      TestQuestion(
+        question: '\'सोनाली\' या पाठातील सोनाली कोण आहे?',
+        options: ['सिंहिणीचे पिल्लू', 'हरिणाचे पाडस', 'कुत्र्याचे पिल्लू', 'पोपट'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'डॉ. वा. ग. आपटे यांनी पाळलेल्या सिंहिणीच्या पिल्लाचे नाव सोनाली होते.',
+      ),
+      TestQuestion(
+        question: '\'तू झालास मूक समाजाचा नायक\' ही कविता कोणावर आहे?',
+        options: ['डॉ. बाबासाहेब आंबेडकर', 'छत्रपती शिवाजी महाराज', 'महात्मा गांधी', 'स्वामी विवेकानंद'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'कवी ज. वि. पवार यांनी डॉ. बाबासाहेब आंबेडकरांवर ही कविता लिहिली आहे.',
+      ),
+      TestQuestion(
+        question: '\'सर्व विश्वचि व्हावे सुखी\' या पाठाचे लेखक कोण?',
+        options: ['डॉ. यशवंत पाटणे', 'अरविंद जगताप', 'महेंद्र कदम', 'द. मा. मिरासदार'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'डॉ. यशवंत पाटणे यांनी हा पाठ लिहिला आहे.',
+      ),
+      TestQuestion(
+        question: 'व्याकरण: \'आईवडील\' या शब्दाचा समास ओळखा:',
+        options: ['इतरेतर द्वंद्व', 'कर्मधारय', 'अव्ययीभाव', 'द्विगु'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'आई आणि वडील (दोन्ही पदे महत्त्वाची) = इतरेतर द्वंद्व समास.',
+      ),
+      TestQuestion(
+        question: 'व्याकरण: \'नवरात्र\' या शब्दाचा समास ओळखा:',
+        options: ['द्विगु समास', 'द्वंद्व समास', 'बहुव्रीही', 'अव्ययीभाव'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'पहिले पद संख्याविशेषण (\'नऊ रात्रींचा समूह\') = द्विगु समास.',
+      ),
+      TestQuestion(
+        question: 'व्याकरण: \'राम आंबा खातो.\' या वाक्याचा प्रयोग ओळखा:',
+        options: ['कर्तरी प्रयोग', 'कर्मणी प्रयोग', 'भावे प्रयोग', 'संकर प्रयोग'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'कर्ता \'राम\' नुसार क्रियापद \'खातो\' बदलते -> कर्तरी प्रयोग.',
+      ),
+      TestQuestion(
+        question: 'व्याकरण: \'ती गुलाबासारखी सुंदर आहे.\' अलंकार ओळखा:',
+        options: ['उपमा अलंकार', 'रूपक अलंकार', 'उत्प्रेक्षा', 'अतिशयोक्ती'],
+        correctIndex: 0,
+        marks: 2,
+        solution: '\'सारखी\' या साम्यवाचक शब्दामुळे उपमा अलंकार आहे.',
+      ),
+      TestQuestion(
+        question: 'शुद्धलेखन: खालीलपैकी अचूक शब्द कोणता?',
+        options: ['आशीर्वाद', 'आशिर्वाद', 'आशीवार्द', 'आशिवाद'],
+        correctIndex: 0,
+        marks: 2,
+        solution: '\'आशीर्वाद\' हे अचूक शुद्धलेखन आहे.',
+      ),
+    ],
+    'sanskrit': [
+      TestQuestion(
+        question: 'आद्यकृषकः कः आसीत्?',
+        options: ['पृथुवैन्यः', 'अर्जुनः', 'शङ्कराचार्यः', 'कणादः'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'पृथुवैन्यः प्रथमः अभिषिक्तः सम्राट् आद्यकृषकः च आसीत्।',
+      ),
+      TestQuestion(
+        question: 'पृथुवैन्यः कस्य प्रदेशस्य राजा आसीत्?',
+        options: ['वेनदेशस्य', 'मगधस्य', 'कौशलस्य', 'अवन्त्याः'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'पृथुवैन्यः वेनस्य पुत्रः आसीत्।',
+      ),
+      TestQuestion(
+        question: '\'व्यसने मित्रपरीक्षा\' पाठे मृगस्य नाम किम्?',
+        options: ['चित्राङ्गः', 'क्षुद्रबुद्धिः', 'सुबुद्धिः', 'दमनकः'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'मृगस्य नाम चित्राङ्गः आसीत्।',
+      ),
+      TestQuestion(
+        question: '\'व्यसने मित्रपरीक्षा\' पाठे शृगालस्य नाम किम् आसीत्?',
+        options: ['क्षुद्रबुद्धिः', 'चित्राङ्गः', 'सुबुद्धिः', 'मेघवर्णः'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'धूर्तः शृगालः क्षुद्रबुद्धिः आसीत्।',
+      ),
+      TestQuestion(
+        question: '\'सूक्तिसुधा\' पाठः कस्मात् कारणात् विशेषः अस्ति?',
+        options: ['कण्ठस्थीकरणार्थम्', 'नाट्यार्थम्', 'संवादार्थम्', 'पत्रलेखनार्थम्'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'सूक्तिसुधा पाठे श्लोकाः कण्ठस्थीकरणार्थम् सन्ति।',
+      ),
+      TestQuestion(
+        question: '\'अमूल्यं कमलम्\' पाठे उद्यानपालस्य नाम किम्?',
+        options: ['सुदासः', 'विष्णुदत्तः', 'देवदत्तः', 'राहुलः'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'सुदासः नाम उद्यानपालः आसीत्।',
+      ),
+      TestQuestion(
+        question: 'सुदासः अमूल्यं कमलं कस्मै अर्पितवान्?',
+        options: ['भगवते बुद्धाय', 'राज्ने', 'श्रेष्ठिने', 'मित्राय'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'सुदासः कमलं भगवते गौतमबुद्धाय अर्पितवान्।',
+      ),
+      TestQuestion(
+        question: 'परमाणुसिद्धान्तं कः प्रतिपादितवान्?',
+        options: ['पाणिनिः', 'महर्षिः कणादः', 'कालिदासः', 'व्यासः'],
+        correctIndex: 1,
+        marks: 2,
+        solution: '\'स एव परमाणुः\' पाठे महर्षिः कणादः परमाणुसिद्धान्तं प्रतिपादितवान्।',
+      ),
+      TestQuestion(
+        question: 'महर्षेः कणादस्य ग्रन्थस्य नाम किम्?',
+        options: ['वैशेषिकदर्शनानि', 'अष्टाध्यायी', 'अर्थशास्त्रम्', 'नाट्यशास्त्रम्'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'कणादमुनिना \'वैशेषिकदर्शनम्\' रचितम्।',
+      ),
+      TestQuestion(
+        question: '\'युग्ममाला\' पाठे कति श्लोकाः कण्ठस्थीकरणार्थम् सन्ति?',
+        options: ['संवादरूपाः', 'युग्मश्लोकाः', 'गद्यरूपाः', 'कथारूपाः'],
+        correctIndex: 1,
+        marks: 2,
+        solution: 'युग्ममाला पाठे यत्-तत् युग्मश्लोकाः कण्ठस्थीकरणार्थम् सन्ति।',
+      ),
+      TestQuestion(
+        question: '\'वाचनप्रशंसा\' पाठे वाचनं कीदृशं प्रोक्तम्?',
+        options: ['ज्ञानवर्धकम्', 'व्यर्थम्', 'कठिनम्', 'नीरसम्'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'वाचनं ज्ञानवर्धकं शीलसंवर्धकं च भवति।',
+      ),
+      TestQuestion(
+        question: '\'धेनोर्व्याघ्रः पलायते\' पाठे व्याघ्रः कस्मात् भीतः?',
+        options: ['धेनोः बुद्धिकौशलात्', 'सिंहात्', 'व्याधात्', 'गजात्'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'धेनोः चातुर्येण व्याघ्रः पलायितः।',
+      ),
+      TestQuestion(
+        question: '\'नदीसूक्तम्\' कस्मात् वेदात् गृहीतम्?',
+        options: ['ऋग्वेदात्', 'सामवेदात्', 'यजुर्वेदात्', 'अथर्ववेदात्'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'नदीसूक्तम् ऋग्वेदस्य तृतीयमण्डलात् गृहीतम्।',
+      ),
+      TestQuestion(
+        question: 'जटायुः कस्मात् सीतां रक्षितुं प्रयत्नम् अकरोत्?',
+        options: ['रावणात्', 'कंसात्', 'दुर्योधनात्', 'इन्द्रात्'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'जटायुः रावणात् सीतां रक्षितुं युद्धम् अकरोत्।',
+      ),
+      TestQuestion(
+        question: '\'जटायुशौर्यम्\' पाठः कस्मात् महाकाव्यात् गृहीतः?',
+        options: ['वाल्मीकिरामायणात्', 'महाभारतात्', 'रघुवंशात्', 'कुमारसम्भवात्'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'जटायुशौर्यम् वाल्मीकिरामायणस्य अरण्यकाण्डात् गृहीतम्।',
+      ),
+      TestQuestion(
+        question: 'आदिशङ्कराचार्यस्य जन्मस्थानं किम्?',
+        options: ['कालडी', 'काशी', 'उज्जयिनी', 'अयोध्या'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'आदिशङ्कराचार्यस्य जन्म केरलप्रदेशे कालडी ग्रामे अभवत्।',
+      ),
+      TestQuestion(
+        question: 'आदिशङ्कराचार्यस्य मातुः नाम किम् आसीत्?',
+        options: ['आर्याम्बा', 'कौसल्या', 'देवकी', 'सुमित्रा'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'आर्याम्बा आदिशङ्कराचार्यस्य माता आसीत्।',
+      ),
+      TestQuestion(
+        question: '\'चित्रकाव्यम्\' पाठे केषां मनोरञ्जनं भवति?',
+        options: ['प्रहेलिकानां श्लोकानां च', 'नाटकानाम्', 'कथानाम्', 'गद्यानाम्'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'चित्रकाव्ये प्रहेलिकाः चमत्कृतिपूर्णश्लोकाः च सन्ति।',
+      ),
+      TestQuestion(
+        question: '\'मानवताधर्मः\' पाठे श्रेष्ठः धर्मः कः?',
+        options: ['मानवता / परोपकारः', 'क्रोधः', 'लोभः', 'अहङ्कारः'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'परोपकारः मानवता च श्रेष्ठः धर्मः अस्ति।',
+      ),
+      TestQuestion(
+        question: 'व्याकरण: \'पठति\' इत्यस्य लकारः कः?',
+        options: ['लट् लकारः', 'लङ् लकारः', 'लृट् लकारः', 'लोट् लकारः'],
+        correctIndex: 0,
+        marks: 2,
+        solution: '\'पठति\' वर्तमानकालः (लट् लकारः) अस्ति।',
+      ),
+      TestQuestion(
+        question: 'व्याकरण: \'अगच्छत्\' इत्यस्य लकारः कः?',
+        options: ['लङ् लकारः (भूतकालः)', 'लट् लकारः', 'लृट् लकारः', 'विधिलिङ्'],
+        correctIndex: 0,
+        marks: 2,
+        solution: '\'अ\' उपसर्गयुक्तं \'अगच्छत्\' प्रथमभूतकालः (लङ् लकारः) अस्ति।',
+      ),
+      TestQuestion(
+        question: 'व्याकरण: \'गमिष्यति\' इत्यस्य कालः कः?',
+        options: ['भविष्यत्कालः (लृट्)', 'वर्तमानकालः', 'भूतकालः', 'आज्ञार्थः'],
+        correctIndex: 0,
+        marks: 2,
+        solution: '\'स्य/ष्य\' प्रत्ययः भविष्यत्कालं (लृट् लकारं) दर्शयति।',
+      ),
+      TestQuestion(
+        question: 'व्याकरण: \'रामलक्ष्मणौ\' इत्यस्य समासः कः?',
+        options: ['इतरेतर द्वन्द्वः', 'तत्पुरुषः', 'बहुव्रीहिः', 'अव्ययीभावः'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'रामः च लक्ष्मणः च = रामलक्ष्मणौ (इतरेतर द्वन्द्वः)।',
+      ),
+      TestQuestion(
+        question: 'सुगमसंस्कृतम्: \'५:३०\' इति समयं संस्कृते कथं लिखन्ति?',
+        options: ['सार्धपञ्चवादनम्', 'सपादपञ्चवादनम्', 'पादोनपञ्चवादनम्', 'पञ्चवादनम्'],
+        correctIndex: 0,
+        marks: 2,
+        solution: '३० निमेषाः = सार्ध -> सार्धपञ्चवादनम्।',
+      ),
+      TestQuestion(
+        question: 'व्याकरण: \'गत्वा\' इत्यस्मिन् कः प्रत्ययः अस्ति?',
+        options: ['क्त्वा (त्वान्तम् अव्ययम्)', 'तुमुन्', 'ल्यप्', 'शतृ'],
+        correctIndex: 0,
+        marks: 2,
+        solution: 'गम् + क्त्वा = गत्वा (पूर्वकालवाचकम् अव्ययम्)।',
+      ),
+    ],
+  };
+}
+
+// ==================== data/flashcards_quiz_data.dart ====================
+class FlashcardItem {
+  final String chapter;
+  final String front;
+  final String back;
+
+  const FlashcardItem({required this.chapter, required this.front, required this.back});
+}
+
+class QuizMcq {
+  final String chapter;
+  final String question;
+  final List<String> options;
+  final int correctIndex;
+
+  const QuizMcq({required this.chapter, required this.question, required this.options, required this.correctIndex});
+}
+
+class FlashcardsQuizData {
+  static const Map<String, List<FlashcardItem>> flashcards = {
+    'english': [
+      FlashcardItem(chapter: '1.4 Be SMART…!', front: 'SMART Goals Full Form', back: 'Specific, Measurable, Achievable, Realistic, Time-bound.'),
+      FlashcardItem(chapter: 'Grammar', front: 'Active to Passive (Simple Past)', back: 'Object + was/were + V3 + by + Subject'),
+      FlashcardItem(chapter: '1.1 A Teenager\'s Prayer', front: 'Poet & Rhyme Scheme', back: 'Poet: J. Morse • Rhyme Scheme: abcb • Theme: Choosing the right path'),
+      FlashcardItem(chapter: 'Grammar', front: 'Infinitive vs Gerund', back: 'Infinitive = to + V1 (to play) | Gerund = V-ing as noun (Playing is fun)'),
+    ],
+    'maths_1': [
+      FlashcardItem(chapter: '1. Linear Equations', front: 'Cramer\'s Rule Formula', back: 'x = Dx / D,  y = Dy / D  (where D ≠ 0)'),
+      FlashcardItem(chapter: '2. Quadratic Equations', front: 'Quadratic Formula & Δ', back: 'x = (-b ± √(b² - 4ac)) / 2a | Δ = b² - 4ac'),
+      FlashcardItem(chapter: '3. Arithmetic Progression', front: 'nth Term & Sum of A.P.', back: 'tn = a + (n - 1)d | Sn = (n / 2)[2a + (n - 1)d]'),
+      FlashcardItem(chapter: '5. Probability', front: 'Probability Formula', back: 'P(A) = n(A) / n(S), always between 0 and 1'),
+    ],
+    'maths_2': [
+      FlashcardItem(chapter: '1. Similarity', front: 'Basic Proportionality Theorem (BPT)', back: 'A line parallel to one side of a triangle divides the other two sides in the same ratio.'),
+      FlashcardItem(chapter: '2. Pythagoras Theorem', front: '30°-60°-90° Theorem', back: 'Side opp 30° = ½ × Hyp | Side opp 60° = (√3 / 2) × Hyp'),
+      FlashcardItem(chapter: '5. Coordinate Geometry', front: 'Distance Formula', back: 'd = √((x2 - x1)² + (y2 - y1)²)'),
+      FlashcardItem(chapter: '7. Mensuration', front: 'Volume of Cone & Sphere', back: 'Cone = ⅓πr²h | Sphere = (4/3)πr³'),
+    ],
+    'science_1': [
+      FlashcardItem(chapter: '1. Gravitation', front: 'Newton\'s Law of Gravitation', back: 'F = G · (m1 · m2) / d² | G = 6.673 × 10⁻¹¹ N·m²/kg²'),
+      FlashcardItem(chapter: '7. Lenses', front: 'Lens Formula & Power', back: '1/v - 1/u = 1/f | Power P = 1 / f (in metres), Unit: Dioptre (D)'),
+      FlashcardItem(chapter: '1. Gravitation', front: 'Escape Velocity on Earth', back: 'v_esc = √(2GM / R) ≈ 11.2 km/s'),
+      FlashcardItem(chapter: '9. Carbon Compounds', front: 'Alkanes, Alkenes, Alkynes', back: 'Alkanes: CnH2n+2 | Alkenes: CnH2n | Alkynes: CnH2n-2'),
+    ],
+    'science_2': [
+      FlashcardItem(chapter: '1. Heredity & Evolution', front: 'Transcription', back: 'Synthesis of mRNA as per nucleotide sequence on DNA inside the nucleus.'),
+      FlashcardItem(chapter: '2. Life Processes Part 1', front: 'ATP Full Form & Role', back: 'Adenosine Triphosphate — energy currency of the cell.'),
+      FlashcardItem(chapter: '1. Heredity & Evolution', front: 'Connecting Links', back: 'Peripatus (Annelida–Arthropoda), Duck-billed Platypus (Reptiles–Mammals).'),
+      FlashcardItem(chapter: '8. Biotechnology', front: 'White & Blue Revolution', back: 'White = Dairy/Milk production | Blue = Pisciculture (Aquatic organisms).'),
+    ],
+    'marathi': [
+      FlashcardItem(chapter: '4. उत्तमलक्षण', front: 'कवी व मूळ ग्रंथ', back: 'समर्थ रामदास — "दासबोध" ग्रंथातून घेतलेले संतकाव्य.'),
+      FlashcardItem(chapter: 'व्याकरण', front: 'द्वंद्व समासचे ३ प्रकार', back: '१. इतरेतर द्वंद्व  २. वैकल्पिक द्वंद्व  ३. समाहार द्वंद्व'),
+      FlashcardItem(chapter: 'व्याकरण', front: 'प्रयोग ओळखा', back: 'कर्त्यानुसार = कर्तरी | कर्मानुसार = कर्मणी | दोन्हींनुसार नाही = भावे.'),
+      FlashcardItem(chapter: 'स्थूलवाचन', front: 'कुमारभारती स्थूलवाचन पाठ', back: 'गिरिजा कीर, मनक्या पेरेन लागा, वीरांगना, व्युत्पत्ती कोश.'),
+    ],
+    'sanskrit': [
+      FlashcardItem(chapter: 'व्याकरण', front: 'मुख्य लकार (काळ)', back: 'लट् = वर्तमान | लङ् = भूत | लृट् = भविष्य | लोट् = आज्ञार्थ'),
+      FlashcardItem(chapter: '1. आद्यकृषकः पृथुवैन्यः', front: 'आद्यकृषकः पृथुवैन्यः', back: 'पृथुवैन्यः प्रथमः अभिषिक्तः सम्राट् आसीत्, येन कृषिकार्यम् आरब्धम्।'),
+      FlashcardItem(chapter: 'व्याकरण', front: 'समास: द्वन्द्व व तत्पुरुष', back: 'उभयपदप्रधानः = द्वन्द्वः | उत्तरपदप्रधानः = तत्पुरुषः।'),
+      FlashcardItem(chapter: '3. सूक्तिसुधा', front: 'कण्ठस्थीकरणार्थम् Tip', back: 'श्लोकांमध्ये हलन्त (्) व विसर्ग (ः) अचूक लिहा.'),
+    ],
+  };
+
+  static const Map<String, List<QuizMcq>> quizzes = {
+    'maths_1': [
+      QuizMcq(chapter: '1. Linear Equations in Two Variables', question: 'For x + y = 5 and x - y = 1, value of x is:', options: ['2', '3', '4', '1'], correctIndex: 1),
+      QuizMcq(chapter: '2. Quadratic Equations', question: 'Which is a quadratic equation?', options: ['x + 5 = 0', 'x² - 3x + 2 = 0', 'x³ + x = 1', '1/x + 2 = 3'], correctIndex: 1),
+      QuizMcq(chapter: '5. Probability', question: 'Which number CANNOT represent a probability?', options: ['2/3', '15%', '0.7', '1.5'], correctIndex: 3),
+    ],
+    'maths_2': [
+      QuizMcq(chapter: '2. Pythagoras Theorem', question: 'In a right triangle with sides 6 cm and 8 cm, hypotenuse is:', options: ['10 cm', '12 cm', '14 cm', '9 cm'], correctIndex: 0),
+      QuizMcq(chapter: '6. Trigonometry', question: 'Value of tan 45° is:', options: ['0', '1/2', '1', '√3'], correctIndex: 2),
+    ],
+    'science_1': [
+      QuizMcq(chapter: '1. Gravitation', question: 'Value of g on Earth\'s surface is approximately:', options: ['9.8 m/s²', '6.67 m/s²', '1.6 m/s²', '10.8 m/s²'], correctIndex: 0),
+      QuizMcq(chapter: '2. Periodic Classification of Element', question: 'How many periods are in the Modern Periodic Table?', options: ['18', '7', '8', '10'], correctIndex: 1),
+    ],
+    'science_2': [
+      QuizMcq(chapter: '1. Heredity and Evolution', question: 'Connecting link between reptiles and mammals is:', options: ['Peripatus', 'Duck-billed platypus', 'Lungfish', 'Archaeopteryx'], correctIndex: 1),
+      QuizMcq(chapter: '7. Introduction to Microbiology', question: 'Vinegar is chemically 4% aqueous solution of:', options: ['Citric acid', 'Acetic acid', 'Lactic acid', 'Formic acid'], correctIndex: 1),
+    ],
+    'english': [
+      QuizMcq(chapter: '1.1 A Teenager\'s Prayer', question: 'The poet of "A Teenager\'s Prayer" is:', options: ['J. Morse', 'Rudyard Kipling', 'Walt Whitman', 'Robert Frost'], correctIndex: 0),
+      QuizMcq(chapter: '3.3 Stopping by Woods on a Snowy Evening', question: 'Who wrote "Stopping by Woods on a Snowy Evening"?', options: ['Robert Frost', 'William Shakespeare', 'Rabindranath Tagore', 'Sunil Sharma'], correctIndex: 0),
+    ],
+    'marathi': [
+      QuizMcq(chapter: '2. बोलतो मराठी…', question: '"बोलतो मराठी…" या पाठाच्या लेखिका कोण?', options: ['डॉ. नीलिमा गुंडी', 'इंदिरा संत', 'गिरिजा कीर', 'शांता शेळके'], correctIndex: 0),
+    ],
+    'sanskrit': [
+      QuizMcq(chapter: '1. आद्यकृषकः पृथुवैन्यः', question: 'पृथुवैन्यः कः आसीत्?', options: ['आद्यकृषकः', 'कविः', 'वैद्यः', 'नर्तकः'], correctIndex: 0),
+    ],
+  };
+}
+
+// ==================== data/study_guide_data.dart ====================
+class SubjectStudyGuide {
+  final String bestMethod;
+  final List<String> chapterWiseTips;
+  final String paperPattern;
+  final String timeManagement;
+  final List<String> commonMistakes;
+  final List<String> weeklyPlan;
+
+  const SubjectStudyGuide({
+    required this.bestMethod,
+    required this.chapterWiseTips,
+    required this.paperPattern,
+    required this.timeManagement,
+    required this.commonMistakes,
+    required this.weeklyPlan,
+  });
+}
+
+class StudyGuideData {
+  static const Map<String, SubjectStudyGuide> guides = {
+    'english': SubjectStudyGuide(
+      bestMethod: 'Practice daily reading + 15 minutes of Grammar (Language Study) and Marathi-to-English translation. Learn poem appreciations in fixed bullet format.',
+      chapterWiseTips: [
+        'Revise first: Poem Appreciations (all 8 poems in My English Coursebook) — easy guaranteed 5 marks.',
+        'High priority: Language Study (10 marks) & Writing Skills (20 marks — Letter, Speech, Story/Report).',
+        'Time allocation: 30% Grammar & Translation, 40% Writing Skills, 30% Prose & Poems.',
+      ],
+      paperPattern: '80 Marks Written + 20 Internal (3 hrs): Language Study (10M), Textual Passages (20M), Poetry (10M), Non-Textual Passage + Summary (15M), Writing Skills (20M), Translation (5M).',
+      timeManagement: 'Language Study: 15 min | Seen Passages: 35 min | Poetry: 20 min | Unseen + Summary: 30 min | Writing Skills: 55 min | Translation & Check: 25 min.',
+      commonMistakes: [
+        'Forgetting title and proper format in Summary Writing & Formal Letter.',
+        'Writing extra-long personal response answers instead of 4–5 clear lines.',
+        'Skipping spelling/punctuation check in Language Study.',
+      ],
+      weeklyPlan: [
+        'Mon–Tue: 2 Prose lessons + 10 Grammar questions daily',
+        'Wed–Thu: 2 Poem Appreciations + 10 Marathi-to-English sentences',
+        'Fri: 2 Writing Skill topics (Formal Letter + Speech/Report)',
+        'Sat–Sun: 1 Full 50M/80M timed practice test & review',
+      ],
+    ),
+    'maths_1': SubjectStudyGuide(
+      bestMethod: 'Write and solve at least 10 sums daily by hand — never just read Maths solutions. Maintain a 1-page formula sheet for all 6 chapters.',
+      chapterWiseTips: [
+        'Most important: Linear Equations (12M), Quadratic Equations (12M), Statistics (12M).',
+        'Revise first: Probability (8M) & Arithmetic Progression (8M) — quickest full-score chapters.',
+        'Time allocation: 1 hr daily practice; spend extra time on word problems & Cramer\'s Rule.',
+      ],
+      paperPattern: '40 Marks Written (2 hrs, 60M with options): Q1(A) MCQ (4M), Q1(B) 1M sums (4M), Q2(A) Activities (4M), Q2(B) 2M sums (8M), Q3(A) Activity (3M), Q3(B) 3M sums (6M), Q4 HOTS (8M), Q5 (3M).',
+      timeManagement: 'Q1: 15 min | Q2: 25 min | Q3: 25 min | Q4 HOTS: 30 min | Q5: 15 min | Check: 10 min.',
+      commonMistakes: [
+        'Sign errors (+/-) in Quadratic Formula and Cramer\'s Rule determinants.',
+        'Forgetting units (₹, %, etc.) in Financial Planning & Statistics.',
+        'Not copying Activity boxes cleanly in Q2(A) and Q3(A).',
+      ],
+      weeklyPlan: [
+        'Mon–Tue: Linear & Quadratic Equations practice sets',
+        'Wed: Arithmetic Progression + Probability',
+        'Thu: Financial Planning (GST, Shares) + Statistics tables',
+        'Fri–Sat: HOTS (Q4) & Activity box practice',
+        'Sun: Full 40-mark Algebra paper in 2 hours',
+      ],
+    ),
+    'maths_2': SubjectStudyGuide(
+      bestMethod: 'Always draw a neat rough diagram first, write Given / To Prove / Proof clearly, and revise important theorems every 3 days.',
+      chapterWiseTips: [
+        'Most important: Circle (12M), Similarity (10M), Mensuration (10M) — together over 50% of paper.',
+        'Revise first: Pythagoras Theorem (7M), Coordinate Geometry (7M), Geometric Constructions (7M).',
+        'Time allocation: 20 min theorem writing + 40 min problem solving daily.',
+      ],
+      paperPattern: '40 Marks Written (2 hrs, 60M with options): Same Q1–Q5 pattern as Algebra, with 1 compulsory Theorem Proof in Q3(B) and 1–2 Constructions.',
+      timeManagement: 'Q1: 15 min | Q2: 25 min | Q3 (with Theorem): 30 min | Q4 HOTS: 25 min | Q5: 15 min | Check: 10 min.',
+      commonMistakes: [
+        'Forgetting reasons in brackets next to every step in Geometry proofs.',
+        'Skipping rough figure in Geometric Constructions.',
+        'Mixing up radius and diameter in Mensuration formulas.',
+      ],
+      weeklyPlan: [
+        'Mon–Tue: Similarity & Pythagoras theorems + sums',
+        'Wed–Thu: Circle theorems & Coordinate Geometry',
+        'Fri: Trigonometry identities + Constructions with compass',
+        'Sat: Mensuration formulas & numericals',
+        'Sun: Timed 40-mark Geometry test',
+      ],
+    ),
+    'science_1': SubjectStudyGuide(
+      bestMethod: 'Read Balbharati textbook line by line for 1-mark objectives, practice balanced chemical equations, and solve all textbook numericals.',
+      chapterWiseTips: [
+        'Most important: Effects of Electric Current, Refraction & Lenses, Carbon Compounds, Metallurgy.',
+        'Revise first: Gravitation, Periodic Classification, Space Missions — easy high-scoring chapters.',
+        'Time allocation: 50% concept & laws, 25% numericals & ray diagrams, 25% chemical reactions.',
+      ],
+      paperPattern: '40 Marks Written (2 hrs): Q1(A) MCQ (5M), Q1(B) Objective (5M), Q2(A) Scientific Reasons (4M), Q2(B) Short Answers (6M), Q3 3M Qs (15M), Q4 5M Q (5M).',
+      timeManagement: 'Q1: 15 min | Q2: 25 min | Q3: 45 min | Q4: 20 min | Diagram labels & units check: 15 min.',
+      commonMistakes: [
+        'Forgetting arrows on light rays in Lenses/Refraction diagrams.',
+        'Writing unbalanced chemical equations or skipping SI units.',
+        'Writing paragraphs instead of crisp numbered points.',
+      ],
+      weeklyPlan: [
+        'Mon–Tue: Physics chapters (Gravitation, Current, Heat, Light/Lenses)',
+        'Wed–Thu: Chemistry chapters (Periodic Table, Reactions, Metallurgy, Carbon)',
+        'Fri: All numericals + Ray diagrams + Fleming\'s rules',
+        'Sat–Sun: Space Missions + 1 full 40-mark Science 1 paper',
+      ],
+    ),
+    'science_2': SubjectStudyGuide(
+      bestMethod: 'Use flowcharts, labeled diagrams, and point-wise answers directly from Balbharati terminology.',
+      chapterWiseTips: [
+        'Most important: Life Processes Part 1 & 2, Heredity & Evolution, Animal Classification, Cell Biology & Biotechnology.',
+        'Revise first: Environmental Management, Towards Green Energy, Social Health, Disaster Management.',
+        'Time allocation: 40% diagrams & flowcharts, 40% key terms/processes, 20% textbook exercises.',
+      ],
+      paperPattern: '40 Marks Written (2 hrs): Same pattern as Science 1 (Q1 10M, Q2 10M, Q3 15M, Q4 5M with diagram/flowchart/table completion).',
+      timeManagement: 'Q1: 15 min | Q2: 25 min | Q3: 45 min | Q4: 20 min | Revision: 15 min.',
+      commonMistakes: [
+        'Misspelling scientific terms (Mitochondria, Lactobacilli, Glycolysis).',
+        'Drawing neat diagrams but forgetting labels.',
+        'Missing flowcharts/concept maps in Q3 & Q4.',
+      ],
+      weeklyPlan: [
+        'Mon–Tue: Heredity + Life Processes Part 1 & 2',
+        'Wed–Thu: Animal Classification + Microbiology + Biotechnology',
+        'Fri: Green Energy + Environment + Social Health + Disaster Management',
+        'Sat–Sun: Diagram practice + 40-mark Science 2 paper',
+      ],
+    ),
+    'marathi': SubjectStudyGuide(
+      bestMethod: 'Read Kumarbharati lessons carefully for Swamat (personal response), practice Vyakaran daily, and master Upyojit Lekhan formats.',
+      chapterWiseTips: [
+        'Most important: Vyakaran (16M) & Upyojit Lekhan (24M — Patra, Saransh, Jahirat, Batmi, Katha, Nibandh).',
+        'Revise first: Rasagrahan (Poem appreciation) & all 4 Sthulvachan lessons (6M).',
+        'Time allocation: 35% Writing Skills, 30% Grammar & Lekhanniyam, 35% Prose/Poetry/Sthulvachan.',
+      ],
+      paperPattern: '80 Marks Written (3 hrs): Gadya (18M), Padya (16M), Sthulvachan (6M), Bhashabhyas/Vyakaran (16M), Upyojit Lekhan (24M).',
+      timeManagement: 'Gadya: 35 min | Padya: 30 min | Sthulvachan: 15 min | Vyakaran: 25 min | Upyojit Lekhan: 60 min | Check: 15 min.',
+      commonMistakes: [
+        'Spelling errors (ह्रस्व-दीर्घ / वेलांटी-उकार) in Lekhanniyam & Nibandh.',
+        'Writing Swamat too short without connecting to the passage theme.',
+        'Using old letter format instead of modern e-mail/block Patralekhan format.',
+      ],
+      weeklyPlan: [
+        'Mon–Tue: 2 Prose + 1 Poem Rasagrahan',
+        'Wed: Sthulvachan + Vyakaran (Samas, Prayog, Alankar, Vakprachar)',
+        'Thu–Fri: Upyojit Lekhan (Patra, Jahirat/Batmi, Nibandh)',
+        'Sat–Sun: Timed Marathi writing & spelling review',
+      ],
+    ),
+    'sanskrit': SubjectStudyGuide(
+      bestMethod: 'Memorize Kanthasthikaran (recitation) shlokas thoroughly, revise Vibhakti/Lakar tables daily for 10 minutes, and practice Saralartha.',
+      chapterWiseTips: [
+        'Most important: Kanthasthikaran shlokas (Suktisudha, Yugmamala, Chitrakavyam) & Bhashabhyas tables.',
+        'Revise first: Sugam-Sanskritam (numbers, time, picture words) — easiest full marks in paper.',
+        'Time allocation: 30% Tables & Grammar, 40% Shlokas & Saralartha, 30% Prose & Translation.',
+      ],
+      paperPattern: '80 Marks Full Amod (3 hrs): Sugam-Sanskritam (8M), Gadya (20M), Padya (18M), Lekhan-Kaushalam (9M), Bhashabhyas (17M), Apathit (8M).',
+      timeManagement: 'Sugam: 15 min | Gadya: 40 min | Padya: 35 min | Lekhan: 25 min | Bhashabhyas: 35 min | Apathit & check: 30 min.',
+      commonMistakes: [
+        'Forgetting Halant (्) and Visarga (ः) — loses half marks easily.',
+        'Mixing up Parasmaipada and Atmanepada verb endings.',
+        'Skipping Anvaya practice for shlokas.',
+      ],
+      weeklyPlan: [
+        'Mon–Tue: 2 Gadya lessons + Vibhakti/Dhaturupa tables',
+        'Wed–Thu: Shloka Kanthasthikaran + Saralartha & Anvaya',
+        'Fri: Samasa, Sandhi & Sanskrit sentence construction',
+        'Sat–Sun: Sugam-Sanskritam + timed practice paper',
+      ],
+    ),
+  };
+}
+
+// ==================== data/syllabus_data.dart ====================
+class SubjectModel {
+  final String id;
+  final String name;
+  final String subtitle;
+  final IconData icon;
+  final Color color;
+  final int dailyTestMarks;
+  final bool isExtraFocus;
+  final List<String> chapters;
+
+  const SubjectModel({
+    required this.id,
+    required this.name,
+    required this.subtitle,
+    required this.icon,
+    required this.color,
+    required this.dailyTestMarks,
+    this.isExtraFocus = false,
+    required this.chapters,
+  });
+}
+
+class SyllabusData {
+  static const List<SubjectModel> subjects = [
+    SubjectModel(
+      id: 'english',
+      name: 'English',
+      subtitle: 'My English Coursebook • Extra Focus + Grammar',
+      icon: Icons.menu_book_rounded,
+      color: Color(0xFFF59E0B),
+      dailyTestMarks: 50,
+      isExtraFocus: true,
+      chapters: [
+        '1.1 A Teenager\'s Prayer',
+        '1.2 An Encounter of a Special Kind',
+        '1.3 Basketful of Moonlight',
+        '1.4 Be SMART…!',
+        '1.5 His First Flight',
+        '2.1 You Start Dying Slowly…',
+        '2.2 The Boy who Broke The Bank',
+        '2.3 The Twins',
+        '2.4 An Epitome of Courage',
+        '2.5 Book Review – Swami and Friends',
+        '2.6 World Heritage',
+        '3.1 If…',
+        '3.2 A Lesson in Life from a Beggar',
+        '3.3 Stopping by Woods on a Snowy Evening',
+        '3.4 Let us March!',
+        '3.5 The Alchemy of Nature',
+        '4.1 The World is Mine',
+        '4.2 Bholi',
+        '4.3 O Captain! My Captain!',
+        '4.4 Unbeatable Super Mom – Mary Kom',
+        '4.5 Joan of Arc',
+        '4.6 A Brave Heart Dedicated to Science and Humanity',
+      ],
+    ),
+    SubjectModel(
+      id: 'maths_1',
+      name: 'Maths 1 (Algebra)',
+      subtitle: 'Balbharati Part I • 6 Chapters',
+      icon: Icons.functions_rounded,
+      color: Color(0xFF6366F1),
+      dailyTestMarks: 20,
+      chapters: [
+        '1. Linear Equations in Two Variables',
+        '2. Quadratic Equations',
+        '3. Arithmetic Progression',
+        '4. Financial Planning',
+        '5. Probability',
+        '6. Statistics',
+      ],
+    ),
+    SubjectModel(
+      id: 'maths_2',
+      name: 'Maths 2 (Geometry)',
+      subtitle: 'Balbharati Part II • 7 Chapters',
+      icon: Icons.architecture_rounded,
+      color: Color(0xFF818CF8),
+      dailyTestMarks: 20,
+      chapters: [
+        '1. Similarity',
+        '2. Pythagoras Theorem',
+        '3. Circle',
+        '4. Geometric Constructions',
+        '5. Coordinate Geometry',
+        '6. Trigonometry',
+        '7. Mensuration',
+      ],
+    ),
+    SubjectModel(
+      id: 'science_1',
+      name: 'Science 1',
+      subtitle: 'Physics & Chemistry • 10 Chapters',
+      icon: Icons.science_rounded,
+      color: Color(0xFF14B8A6),
+      dailyTestMarks: 20,
+      chapters: [
+        '1. Gravitation',
+        '2. Periodic Classification of Element',
+        '3. Chemical Reactions and Equations',
+        '4. Effects of Electric Current',
+        '5. Heat',
+        '6. Refraction of Light',
+        '7. Lenses',
+        '8. Metallurgy',
+        '9. Carbon Compounds',
+        '10. Space Missions',
+      ],
+    ),
+    SubjectModel(
+      id: 'science_2',
+      name: 'Science 2',
+      subtitle: 'Biology & Environment • 10 Chapters',
+      icon: Icons.biotech_rounded,
+      color: Color(0xFF2DD4BF),
+      dailyTestMarks: 20,
+      chapters: [
+        '1. Heredity and Evolution',
+        '2. Life Processes in Living Organisms Part - 1',
+        '3. Life Processes in Living Organisms Part - 2',
+        '4. Environmental Management',
+        '5. Towards Green Energy',
+        '6. Animal Classification',
+        '7. Introduction to Microbiology',
+        '8. Cell Biology and Biotechnology',
+        '9. Social Health',
+        '10. Disaster Management',
+      ],
+    ),
+    SubjectModel(
+      id: 'marathi',
+      name: 'Marathi',
+      subtitle: 'Kumarbharati • 20 Chapters + Sthulvachan',
+      icon: Icons.translate_rounded,
+      color: Color(0xFFEC4899),
+      dailyTestMarks: 50,
+      chapters: [
+        '1. जय जय हे भारत देशा (गीत)',
+        '2. बोलतो मराठी…',
+        '3. आजी : कुटुंबाचं आगळ',
+        '4. उत्तमलक्षण (संतकाव्य)',
+        '5. वसंतहृदय चैत्र',
+        'स्थूलवाचन: बालसाहित्यिका : गिरिजा कीर',
+        '6. वस्तू (कविता)',
+        '7. गवताचे पाते',
+        '8. वाट पाहताना',
+        '9. आश्वासक चित्र (कविता)',
+        '10. आप्पांचे पत्र',
+        'स्थूलवाचन: मनक्या पेरेन लागा',
+        '11. गोष्ट अरुणिमाची',
+        '12. भरतवाक्य (कविता)',
+        '13. कर्ते सुधारक कर्वे',
+        '14. काळे केस',
+        '15. खोद आणखी थोडेसे (कविता)',
+        'स्थूलवाचन: वीरांगना',
+        '16. आकाशी झेप घे रे (कविता)',
+        '17. सोनाली',
+        '18. निर्णय',
+        '19. तू झालास मूक समाजाचा नायक (कविता)',
+        '20. सर्व विश्वचि व्हावे सुखी',
+        'स्थूलवाचन: व्युत्पत्ती कोश',
+      ],
+    ),
+    SubjectModel(
+      id: 'sanskrit',
+      name: 'Sanskrit',
+      subtitle: 'Amod (Full) • 15 Chapters',
+      icon: Icons.auto_stories_rounded,
+      color: Color(0xFFA855F7),
+      dailyTestMarks: 50,
+      chapters: [
+        '1. आद्यकृषकः पृथुवैन्यः',
+        '2. व्यसने मित्रपरीक्षा',
+        '3. सूक्तिसुधा',
+        '4. अमूल्यं कमलम्',
+        '5. स एव परमाणुः',
+        '6. युग्ममाला',
+        '7. संस्कृतनाट्ययुग्मम्',
+        '8. वाचनप्रशंसा',
+        '9. धेनोर्व्याघ्रः पलायते',
+        '10. नदीसूक्तम्',
+        '11. जटायुशौर्यम्',
+        '12. आदिशङ्कराचार्यः',
+        '13. चित्रकाव्यम्',
+        '14. प्रतिपदं संस्कृतम्',
+        '15. मानवताधर्मः',
+      ],
+    ),
+  ];
+}
+
+// ==================== services/gemini_service.dart ====================
+class GeminiService {
+  static const String _endpoint =
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
+
+  static const String _systemPrompt =
+      'You are a friendly Maharashtra State Board (SSC) Class 10 tutor. '
+      'Answer doubts in simple Hindi-English mix (Hinglish), step by step, '
+      'at Class 10 SSC Balbharati level. For Maths problems, show every formula '
+      'and calculation step clearly. Keep answers easy to understand.';
+
+  static Future<String> askDoubt({required String subjectName, required String question}) async {
+    if (ApiConfig.geminiApiKey.isEmpty || ApiConfig.geminiApiKey == 'YOUR_GEMINI_API_KEY_HERE') {
+      return 'API key set nahi hai! Apni Gemini API key lib/config/api_config.dart mein paste karo, phir try karo.';
+    }
+
+    final uri = Uri.parse('$_endpoint?key=${ApiConfig.geminiApiKey}');
+    final body = {
+      'system_instruction': {'parts': [{'text': _systemPrompt}]},
+      'contents': [{'role': 'user', 'parts': [{'text': 'Subject: $subjectName (Maharashtra SSC Class 10)\nDoubt: $question'}]}],
+    };
+
+    try {
+      final response = await http.post(uri, headers: {'Content-Type': 'application/json'}, body: jsonEncode(body));
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        final candidates = data['candidates'] as List<dynamic>?;
+        if (candidates != null && candidates.isNotEmpty) {
+          final parts = candidates[0]['content']['parts'] as List<dynamic>;
+          return parts.map((p) => p['text'] ?? '').join('\n').trim();
+        }
+        return 'Koi jawab nahi mila, thoda clear likh kar dubara puchho.';
+      }
+      return 'Server error (${response.statusCode}). Apna internet aur API key check karo.';
+    } catch (e) {
+      return 'Internet connection check karo. Error: $e';
+    }
+  }
+}
+
+// ==================== services/notification_service.dart ====================
+class NotificationService {
+  static final FlutterLocalNotificationsPlugin _plugin = FlutterLocalNotificationsPlugin();
+
+  static Future<void> init() async {
+    tz.initializeTimeZones();
+    tz.setLocalLocation(tz.getLocation('Asia/Kolkata'));
+    const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
+    await _plugin.initialize(const InitializationSettings(android: androidInit));
+    await _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()?.requestNotificationsPermission();
+  }
+
+  static Future<void> scheduleDailyReminder({
+    required int id, required String title, required String body, required TimeOfDay time,
+  }) async {
+    final now = tz.TZDateTime.now(tz.local);
+    var scheduled = tz.TZDateTime(tz.local, now.year, now.month, now.day, time.hour, time.minute);
+    if (scheduled.isBefore(now)) scheduled = scheduled.add(const Duration(days: 1));
+    const details = NotificationDetails(
+      android: AndroidNotificationDetails('study_vibe_reminders', 'Study & Test Reminders',
+          channelDescription: 'Daily study session and test alerts', importance: Importance.high, priority: Priority.high),
+    );
+    await _plugin.zonedSchedule(
+      id, title, body, scheduled, details,
+      androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+      uiLocalNotificationDateInterpretation: UILocalNotificationDateInterpretation.absoluteTime,
+      matchDateTimeComponents: DateTimeComponents.time,
+    );
+  }
+
+  static Future<void> cancelReminder(int id) async => _plugin.cancel(id);
+}
+
+// ==================== providers/app_settings_provider.dart ====================
+class AppSettingsProvider extends ChangeNotifier {
+  late Box _settingsBox;
+  String _appName = AppConfig.defaultAppName;
+  String get appName => _appName;
+
+  Future<void> init() async {
+    _settingsBox = await Hive.openBox(AppConfig.settingsBoxName);
+    _appName = _settingsBox.get(AppConfig.appNameKey, defaultValue: AppConfig.defaultAppName);
+    notifyListeners();
+  }
+
+  Future<void> updateAppName(String newName) async {
+    final trimmed = newName.trim();
+    if (trimmed.isEmpty) return;
+    _appName = trimmed;
+    await _settingsBox.put(AppConfig.appNameKey, _appName);
+    notifyListeners();
+  }
+
+  Future<void> resetAppName() async {
+    _appName = AppConfig.defaultAppName;
+    await _settingsBox.put(AppConfig.appNameKey, _appName);
+    notifyListeners();
+  }
+}
+
+// ==================== providers/notes_provider.dart ====================
+class NotesProvider extends ChangeNotifier {
+  late Box _box;
+
+  Future<void> init() async {
+    _box = await Hive.openBox('chapter_notes_box');
+    notifyListeners();
+  }
+
+  String _key(String subjectId, String chapter) => '$subjectId::$chapter';
+  String getNote(String subjectId, String chapter) => _box.get(_key(subjectId, chapter), defaultValue: '') as String;
+
+  Future<void> saveNote(String subjectId, String chapter, String content) async {
+    await _box.put(_key(subjectId, chapter), content.trim());
+    notifyListeners();
+  }
+
+  Future<void> deleteNote(String subjectId, String chapter) async {
+    await _box.delete(_key(subjectId, chapter));
+    notifyListeners();
+  }
+}
+
+// ==================== providers/planner_provider.dart ====================
+class PlannerProvider extends ChangeNotifier {
+  late Box _box;
+  Set<String> _completedChapters = {};
+  List<Map<String, String>> _timetable = [];
+  DateTime _examDate = AppConfig.defaultBoardExamDate;
+
+  DateTime get examDate => _examDate;
+  List<Map<String, String>> get timetable => List.unmodifiable(_timetable);
+  int get daysRemaining => _examDate.difference(DateTime.now()).inDays.clamp(0, 999);
+
+  Future<void> init() async {
+    _box = await Hive.openBox('planner_box');
+    final savedDone = _box.get('completed_chapters', defaultValue: <dynamic>[]);
+    _completedChapters = Set<String>.from(savedDone.cast<String>());
+    final savedDate = _box.get('exam_date_iso');
+    if (savedDate is String) _examDate = DateTime.tryParse(savedDate) ?? AppConfig.defaultBoardExamDate;
+    final savedTable = _box.get('timetable');
+    if (savedTable is List && savedTable.isNotEmpty) {
+      _timetable = savedTable.map((e) => Map<String, String>.from(e as Map)).toList();
+    } else {
+      _timetable = [
+        {'time': '06:30 AM', 'subject': 'English', 'chapter': 'Daily Grammar & Translation'},
+        {'time': '05:00 PM', 'subject': 'Maths 1 (Algebra)', 'chapter': '1. Linear Equations in Two Variables'},
+        {'time': '07:30 PM', 'subject': 'Science 1', 'chapter': '1. Gravitation'},
+      ];
+    }
+    notifyListeners();
+  }
+
+  String _chapterKey(String subjectId, String chapter) => '$subjectId::$chapter';
+  bool isCompleted(String subjectId, String chapter) => _completedChapters.contains(_chapterKey(subjectId, chapter));
+
+  Future<void> toggleChapter(String subjectId, String chapter) async {
+    final key = _chapterKey(subjectId, chapter);
+    if (_completedChapters.contains(key)) { _completedChapters.remove(key); } else { _completedChapters.add(key); }
+    await _box.put('completed_chapters', _completedChapters.toList());
+    notifyListeners();
+  }
+
+  double subjectProgress(SubjectModel subject) {
+    if (subject.chapters.isEmpty) return 0;
+    return subject.chapters.where((c) => isCompleted(subject.id, c)).length / subject.chapters.length;
+  }
+
+  double get overallProgress {
+    int total = 0, done = 0;
+    for (final s in SyllabusData.subjects) {
+      total += s.chapters.length;
+      done += s.chapters.where((c) => isCompleted(s.id, c)).length;
+    }
+    return total == 0 ? 0 : done / total;
+  }
+
+  Future<void> addTimetableSlot(String time, String subject, String chapter) async {
+    _timetable.add({'time': time, 'subject': subject, 'chapter': chapter});
+    await _box.put('timetable', _timetable);
+    notifyListeners();
+  }
+
+  Future<void> removeTimetableSlot(int index) async {
+    _timetable.removeAt(index);
+    await _box.put('timetable', _timetable);
+    notifyListeners();
+  }
+
+  Future<void> updateExamDate(DateTime date) async {
+    _examDate = date;
+    await _box.put('exam_date_iso', date.toIso8601String());
+    notifyListeners();
+  }
+}
+
+// ==================== providers/pomodoro_provider.dart ====================
+class PomodoroProvider extends ChangeNotifier {
+  static const int studySeconds = 25 * 60;
+  static const int breakSeconds = 5 * 60;
+
+  late Box _box;
+  Timer? _timer;
+  int _remainingSeconds = studySeconds;
+  bool _isRunning = false;
+  bool _isBreak = false;
+  String _selectedSubjectId = SyllabusData.subjects.first.id;
+  Map<String, int> _weeklyMinutesBySubject = {};
+
+  int get remainingSeconds => _remainingSeconds;
+  bool get isRunning => _isRunning;
+  bool get isBreak => _isBreak;
+  String get selectedSubjectId => _selectedSubjectId;
+  Map<String, int> get weeklyMinutesBySubject => _weeklyMinutesBySubject;
+
+  String get formattedTime => '${(_remainingSeconds ~/ 60).toString().padLeft(2, '0')}:${(_remainingSeconds % 60).toString().padLeft(2, '0')}';
+  double get progress => 1 - (_remainingSeconds / (_isBreak ? breakSeconds : studySeconds));
+
+  Future<void> init() async {
+    _box = await Hive.openBox('pomodoro_box');
+    final saved = _box.get('weekly_minutes');
+    if (saved is Map) _weeklyMinutesBySubject = saved.map((k, v) => MapEntry(k.toString(), (v as num).toInt()));
+    notifyListeners();
+  }
+
+  void selectSubject(String subjectId) { _selectedSubjectId = subjectId; notifyListeners(); }
+
+  void toggleStartPause() {
+    if (_isRunning) { _timer?.cancel(); _isRunning = false; notifyListeners(); return; }
+    _isRunning = true;
+    _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (_remainingSeconds > 0) {
+        _remainingSeconds--;
+        notifyListeners();
+      } else {
+        timer.cancel();
+        _isRunning = false;
+        if (!_isBreak) {
+          logStudyMinutes(_selectedSubjectId, 25);
+          _isBreak = true;
+          _remainingSeconds = breakSeconds;
+        } else {
+          _isBreak = false;
+          _remainingSeconds = studySeconds;
+        }
+        notifyListeners();
+      }
+    });
+    notifyListeners();
+  }
+
+  void switchMode(bool breakMode) {
+    _timer?.cancel();
+    _isRunning = false;
+    _isBreak = breakMode;
+    _remainingSeconds = breakMode ? breakSeconds : studySeconds;
+    notifyListeners();
+  }
+
+  void resetTimer() {
+    _timer?.cancel();
+    _isRunning = false;
+    _remainingSeconds = _isBreak ? breakSeconds : studySeconds;
+    notifyListeners();
+  }
+
+  Future<void> logStudyMinutes(String subjectId, int minutes) async {
+    _weeklyMinutesBySubject[subjectId] = (_weeklyMinutesBySubject[subjectId] ?? 0) + minutes;
+    await _box.put('weekly_minutes', _weeklyMinutesBySubject);
+    notifyListeners();
+  }
+
+  @override
+  void dispose() { _timer?.cancel(); super.dispose(); }
+}
+
+// ==================== providers/quiz_provider.dart ====================
+class QuizProvider extends ChangeNotifier {
+  late Box _box;
+  Map<String, int> _weakChapters = {};
+
+  Future<void> init() async {
+    _box = await Hive.openBox('quiz_progress_box');
+    final saved = _box.get('weak_chapters');
+    if (saved is Map) _weakChapters = saved.map((k, v) => MapEntry(k.toString(), (v as num).toInt()));
+    notifyListeners();
+  }
+
+  List<MapEntry<String, int>> weakChaptersForSubject(String subjectId) {
+    final prefix = '$subjectId::';
+    return _weakChapters.entries
+        .where((e) => e.key.startsWith(prefix) && e.value > 0)
+        .map((e) => MapEntry(e.key.substring(prefix.length), e.value))
+        .toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+  }
+
+  Future<void> recordAnswer(String subjectId, String chapter, bool isCorrect) async {
+    final key = '$subjectId::$chapter';
+    if (!isCorrect) {
+      _weakChapters[key] = (_weakChapters[key] ?? 0) + 1;
+    } else if ((_weakChapters[key] ?? 0) > 0) {
+      _weakChapters[key] = _weakChapters[key]! - 1;
+      if (_weakChapters[key] == 0) _weakChapters.remove(key);
+    }
+    await _box.put('weak_chapters', _weakChapters);
+    notifyListeners();
+  }
+}
+
+// ==================== screens/app_customization_screen.dart ====================
+class AppCustomizationScreen extends StatefulWidget {
+  const AppCustomizationScreen({super.key});
+  @override
+  State<AppCustomizationScreen> createState() => _AppCustomizationScreenState();
+}
+
+class _AppCustomizationScreenState extends State<AppCustomizationScreen> {
+  late TextEditingController _nameController;
+  @override
+  void initState() { super.initState(); _nameController = TextEditingController(text: context.read<AppSettingsProvider>().appName); }
+  @override
+  void dispose() { _nameController.dispose(); super.dispose(); }
+
+  Future<void> _saveAppName() async {
+    final newName = _nameController.text.trim();
+    if (newName.isEmpty) return;
+    await context.read<AppSettingsProvider>().updateAppName(newName);
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('App name updated to "$newName"!'), backgroundColor: AppTheme.secondary));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final settings = context.watch<AppSettingsProvider>();
+    return Scaffold(
+      appBar: AppBar(title: const Text('App Customization')),
+      body: ListView(padding: const EdgeInsets.all(16), children: [
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(color: AppTheme.surface, borderRadius: BorderRadius.circular(16), border: Border.all(color: AppTheme.primary.withAlpha(100))),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Row(children: [Icon(Icons.edit_rounded, color: AppTheme.primary), SizedBox(width: 8), Text('Change App Name', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold))]),
+            const SizedBox(height: 8),
+            const Text('Updates instantly across the App Bar, Splash Screen, Menu, and Notifications.', style: TextStyle(color: AppTheme.textSecondary, fontSize: 13)),
+            const SizedBox(height: 16),
+            TextField(controller: _nameController, decoration: const InputDecoration(labelText: 'App Name', hintText: AppConfig.defaultAppName)),
+            const SizedBox(height: 12),
+            Row(children: [
+              Expanded(child: ElevatedButton.icon(onPressed: _saveAppName, icon: const Icon(Icons.save_rounded), label: const Text('Save Name'))),
+              const SizedBox(width: 10),
+              OutlinedButton(onPressed: () async { await settings.resetAppName(); _nameController.text = AppConfig.defaultAppName; }, child: const Text('Reset')),
+            ]),
+          ]),
+        ),
+        const SizedBox(height: 24),
+        const Text('Coming Soon: Gemini Personalization', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: AppTheme.accent)),
+        const SizedBox(height: 12),
+        for (final item in [
+          (Icons.palette_rounded, 'AI Theme Studio', 'Generate custom color themes with Gemini'),
+          (Icons.dashboard_customize_rounded, 'Layout & Home Customization', 'Rearrange widgets, shortcuts & cards'),
+          (Icons.tune_rounded, 'Smart Feature Toggles', 'Enable or hide study modules'),
+        ]) Container(
+          margin: const EdgeInsets.only(bottom: 12), padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(color: AppTheme.surface.withAlpha(160), borderRadius: BorderRadius.circular(14)),
+          child: Row(children: [
+            Icon(item.$1, color: AppTheme.textSecondary), const SizedBox(width: 14),
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(item.$2, style: const TextStyle(fontWeight: FontWeight.w600)), Text(item.$3, style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary))])),
+            const Chip(label: Text('Soon', style: TextStyle(fontSize: 11)), visualDensity: VisualDensity.compact),
+          ]),
+        ),
+      ]),
+    );
+  }
+}
+
+// ==================== screens/board_papers_screen.dart ====================
+class BoardPapersScreen extends StatelessWidget {
+  final SubjectModel subject;
+  const BoardPapersScreen({super.key, required this.subject});
+
+  List<int> _lastFiveYears() { final y = DateTime.now().year; return List.generate(5, (i) => y - i); }
+
+  Future<void> _openPaper(BuildContext context, int year) async {
+    final assetPath = 'assets/board_papers/${subject.id}/$year.pdf';
+    try {
+      await rootBundle.load(assetPath);
+      if (!context.mounted) return;
+      Navigator.push(context, MaterialPageRoute(builder: (_) => Scaffold(appBar: AppBar(title: Text('${subject.name} • $year Paper')), body: SfPdfViewer.asset(assetPath))));
+    } catch (_) {
+      if (!context.mounted) return;
+      showDialog(context: context, builder: (ctx) => AlertDialog(
+        backgroundColor: AppTheme.surface, title: Text('$year PDF Not Added Yet'),
+        content: Text('Place your downloaded original Maharashtra SSC $year PDF at:\n\n$assetPath\n\nThen run flutter pub get and rebuild the app.'),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
+      ));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final years = _lastFiveYears();
+    return Scaffold(
+      appBar: AppBar(title: Text('${subject.name} • Board Papers')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(color: AppTheme.accent.withAlpha(25), borderRadius: BorderRadius.circular(12), border: Border.all(color: AppTheme.accent.withAlpha(100))),
+            child: Text('Original PDFs only: Drop your downloaded PDFs into assets/board_papers/${subject.id}/ as <year>.pdf (e.g. ${years.first}.pdf).', style: const TextStyle(fontSize: 12)),
+          ),
+          const SizedBox(height: 16),
+          ...years.map((year) => Container(
+            margin: const EdgeInsets.only(bottom: 10),
+            decoration: BoxDecoration(color: AppTheme.surface, borderRadius: BorderRadius.circular(14)),
+            child: ListTile(
+              leading: const CircleAvatar(backgroundColor: Color(0x33F59E0B), child: Icon(Icons.picture_as_pdf_rounded, color: AppTheme.accent)),
+              title: Text('SSC Board Question Paper — $year', style: const TextStyle(fontWeight: FontWeight.w600)),
+              subtitle: Text('assets/board_papers/${subject.id}/$year.pdf', style: const TextStyle(fontSize: 11, color: AppTheme.textSecondary)),
+              trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+              onTap: () => _openPaper(context, year),
+            ),
+          )),
+        ],
+      ),
+    );
+  }
+}
+
+// ==================== screens/daily_tests_screen.dart ====================
+class DailyTestsScreen extends StatefulWidget {
+  const DailyTestsScreen({super.key});
+  @override
+  State<DailyTestsScreen> createState() => _DailyTestsScreenState();
+}
+
+class _DailyTestsScreenState extends State<DailyTestsScreen> with SingleTickerProviderStateMixin {
+  late TabController _tabController;
+  SubjectModel _selectedSubject = SyllabusData.subjects.first;
+  Map<int, int> _selectedAnswers = {}; bool _submitted = false;
+  Map<int, int> _grammarAnswers = {}; bool _grammarSubmitted = false;
+  int _transIndex = 0; final TextEditingController _transCtrl = TextEditingController(); bool _showTransAnswer = false;
+
+  @override
+  void initState() { super.initState(); _tabController = TabController(length: 3, vsync: this); }
+  @override
+  void dispose() { _tabController.dispose(); _transCtrl.dispose(); super.dispose(); }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(children: [
+      Container(
+        color: AppTheme.surface,
+        child: TabBar(controller: _tabController, indicatorColor: AppTheme.accent, labelColor: AppTheme.textPrimary, unselectedLabelColor: AppTheme.textSecondary,
+          tabs: const [Tab(text: 'Daily Tests'), Tab(text: 'Eng Grammar'), Tab(text: 'Marathi → Eng')]),
+      ),
+      Expanded(child: TabBarView(controller: _tabController, children: [_buildDailyTestTab(), _buildGrammarTab(), _buildMarathiToEnglishTab()])),
+    ]);
+  }
+
+  Widget _buildDailyTestTab() {
+    final questions = DailyTestsData.getDailyTest(_selectedSubject.id, _selectedSubject.dailyTestMarks);
+    int score = 0;
+    if (_submitted) {
+      for (int i = 0; i < questions.length; i++) {
+        if (_selectedAnswers[i] == questions[i].correctIndex) score += questions[i].marks;
+      }
+    }
+
+    return ListView(padding: const EdgeInsets.all(16), children: [
+      SizedBox(
+        height: 40,
+        child: ListView(scrollDirection: Axis.horizontal, children: SyllabusData.subjects.map((s) {
+          final active = s.id == _selectedSubject.id;
+          return Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: ChoiceChip(
+              label: Text('${s.name} (${s.dailyTestMarks}M)'), selected: active,
+              selectedColor: s.isExtraFocus ? AppTheme.accent : AppTheme.primary,
+              labelStyle: TextStyle(color: active && s.isExtraFocus ? Colors.black : Colors.white, fontSize: 12),
+              onSelected: (_) => setState(() { _selectedSubject = s; _selectedAnswers = {}; _submitted = false; }),
+            ),
+          );
+        }).toList()),
+      ),
+      const SizedBox(height: 10),
+      Text('${questions.length} Questions • 2 Marks Each • Total ${_selectedSubject.dailyTestMarks} Marks', style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+      const SizedBox(height: 12),
+      if (_submitted) Container(
+        margin: const EdgeInsets.only(bottom: 14), padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(color: AppTheme.secondary.withAlpha(35), borderRadius: BorderRadius.circular(14), border: Border.all(color: AppTheme.secondary)),
+        child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+          Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('Today\'s Score', style: TextStyle(fontSize: 12)),
+            Text('$score / ${_selectedSubject.dailyTestMarks} Marks', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: AppTheme.secondary)),
+          ]),
+          ElevatedButton(onPressed: () => setState(() { _selectedAnswers = {}; _submitted = false; }), child: const Text('Retry')),
+        ]),
+      ),
+      ...questions.asMap().entries.map((entry) {
+        final idx = entry.key, q = entry.value, picked = _selectedAnswers[idx], isWrong = _submitted && picked != q.correctIndex;
+        return Container(
+          margin: const EdgeInsets.only(bottom: 12), padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(color: AppTheme.surface, borderRadius: BorderRadius.circular(14), border: _submitted ? Border.all(color: isWrong ? Colors.redAccent : AppTheme.secondary) : null),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Expanded(child: Text('Q${idx + 1}. ${q.question}', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14))),
+              const SizedBox(width: 8),
+              Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2), decoration: BoxDecoration(color: AppTheme.primary.withAlpha(45), borderRadius: BorderRadius.circular(8)),
+                child: Text('${q.marks} Marks', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: AppTheme.primary))),
+            ]),
+            const SizedBox(height: 8),
+            ...q.options.asMap().entries.map((opt) => RadioListTile<int>(
+              dense: true, contentPadding: EdgeInsets.zero, value: opt.key, groupValue: picked, activeColor: AppTheme.primary,
+              title: Text(opt.value, style: const TextStyle(fontSize: 13)),
+              onChanged: _submitted ? null : (val) => setState(() => _selectedAnswers[idx] = val!),
+            )),
+            if (isWrong) Container(
+              margin: const EdgeInsets.only(top: 8), padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(color: Colors.redAccent.withAlpha(25), borderRadius: BorderRadius.circular(10)),
+              child: Text('Correct: ${q.options[q.correctIndex]}\nSolution: ${q.solution}', style: const TextStyle(fontSize: 12, color: Colors.white)),
+            ),
+          ]),
+        );
+      }),
+      if (!_submitted) ElevatedButton(onPressed: () => setState(() => _submitted = true), child: Text('Submit ${_selectedSubject.name} Test')),
+    ]);
+  }
+
+  Widget _buildGrammarTab() {
+    const questions = DailyTestsData.dailyEnglishGrammar;
+    return ListView(padding: const EdgeInsets.all(16), children: [
+      const Text('Daily English Grammar Practice', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: AppTheme.accent)),
+      const SizedBox(height: 12),
+      ...questions.asMap().entries.map((entry) {
+        final idx = entry.key, q = entry.value, picked = _grammarAnswers[idx], isWrong = _grammarSubmitted && picked != q.correctIndex;
+        return Container(
+          margin: const EdgeInsets.only(bottom: 12), padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(color: AppTheme.surface, borderRadius: BorderRadius.circular(14)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('${idx + 1}. ${q.question}', style: const TextStyle(fontWeight: FontWeight.w600)),
+            ...q.options.asMap().entries.map((opt) => RadioListTile<int>(
+              dense: true, contentPadding: EdgeInsets.zero, value: opt.key, groupValue: picked, title: Text(opt.value, style: const TextStyle(fontSize: 13)),
+              onChanged: _grammarSubmitted ? null : (val) => setState(() => _grammarAnswers[idx] = val!),
+            )),
+            if (isWrong) Padding(padding: const EdgeInsets.only(top: 6), child: Text('Ans: ${q.options[q.correctIndex]} — ${q.solution}', style: const TextStyle(fontSize: 12, color: AppTheme.secondary))),
+          ]),
+        );
+      }),
+      ElevatedButton(onPressed: () => setState(() { if (_grammarSubmitted) { _grammarSubmitted = false; _grammarAnswers = {}; } else { _grammarSubmitted = true; } }), child: Text(_grammarSubmitted ? 'Practice Again' : 'Check Grammar Answers')),
+    ]);
+  }
+
+  Widget _buildMarathiToEnglishTab() {
+    const items = DailyTestsData.marathiToEnglishList;
+    final current = items[_transIndex];
+    return ListView(padding: const EdgeInsets.all(16), children: [
+      Container(
+        padding: const EdgeInsets.all(18),
+        decoration: BoxDecoration(color: AppTheme.surface, borderRadius: BorderRadius.circular(16), border: Border.all(color: AppTheme.accent.withAlpha(120))),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('Marathi Sentence into English (${_transIndex + 1}/${items.length})', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppTheme.accent)),
+          const SizedBox(height: 12),
+          Text(current.marathi, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 16),
+          TextField(controller: _transCtrl, decoration: const InputDecoration(labelText: 'Type English translation here', hintText: 'Write your answer...')),
+          const SizedBox(height: 14),
+          Row(children: [
+            Expanded(child: ElevatedButton(onPressed: () => setState(() => _showTransAnswer = true), child: const Text('Check Answer'))),
+            const SizedBox(width: 10),
+            OutlinedButton(onPressed: () => setState(() => _showTransAnswer = true), style: OutlinedButton.styleFrom(foregroundColor: AppTheme.accent, side: const BorderSide(color: AppTheme.accent)), child: const Text('Skip & Check Ans')),
+          ]),
+          if (_showTransAnswer) ...[
+            const SizedBox(height: 16),
+            Container(
+              width: double.infinity, padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(color: AppTheme.secondary.withAlpha(30), borderRadius: BorderRadius.circular(12), border: Border.all(color: AppTheme.secondary)),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Text('Correct English Sentence:', style: TextStyle(fontSize: 11, color: AppTheme.secondary)),
+                const SizedBox(height: 4),
+                Text(current.englishAnswer, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 6),
+                Text('Tip: ${current.grammarTip}', style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+              ]),
+            ),
+          ],
+        ]),
+      ),
+      const SizedBox(height: 14),
+      ElevatedButton.icon(onPressed: () => setState(() { _transIndex = (_transIndex + 1) % items.length; _transCtrl.clear(); _showTransAnswer = false; }), icon: const Icon(Icons.arrow_forward_rounded), label: const Text('Next Sentence')),
+    ]);
+  }
+}
+
+// ==================== screens/flashcards_quiz_screen.dart ====================
+class FlashcardsQuizScreen extends StatefulWidget {
+  final SubjectModel subject;
+  const FlashcardsQuizScreen({super.key, required this.subject});
+  @override
+  State<FlashcardsQuizScreen> createState() => _FlashcardsQuizScreenState();
+}
+
+class _FlashcardsQuizScreenState extends State<FlashcardsQuizScreen> with SingleTickerProviderStateMixin {
+  late TabController _tabController;
+  int _cardIndex = 0; bool _flipped = false;
+  int _qIndex = 0, _score = 0; int? _picked; bool _finished = false;
+
+  @override
+  void initState() { super.initState(); _tabController = TabController(length: 3, vsync: this); }
+  @override
+  void dispose() { _tabController.dispose(); super.dispose(); }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Text('${widget.subject.name} • Practice'),
+        bottom: TabBar(controller: _tabController, indicatorColor: AppTheme.accent, tabs: const [Tab(text: 'Flashcards'), Tab(text: 'MCQ Quiz'), Tab(text: 'Weak Chapters')]),
+      ),
+      body: TabBarView(controller: _tabController, children: [_buildFlashcards(), _buildQuiz(), _buildWeakChapters()]),
+    );
+  }
+
+  Widget _buildFlashcards() {
+    final cards = FlashcardsQuizData.flashcards[widget.subject.id] ?? [];
+    if (cards.isEmpty) return const Center(child: Text('No flashcards added yet.'));
+    final card = cards[_cardIndex];
+    return Padding(
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Text('${card.chapter} (${_cardIndex + 1}/${cards.length})', style: const TextStyle(color: AppTheme.secondary, fontSize: 12), textAlign: TextAlign.center),
+          const SizedBox(height: 16),
+          GestureDetector(
+            onTap: () => setState(() => _flipped = !_flipped),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 250), width: double.infinity, height: 240, padding: const EdgeInsets.all(24),
+              decoration: BoxDecoration(
+                color: _flipped ? AppTheme.primary.withAlpha(45) : AppTheme.surface,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: _flipped ? AppTheme.secondary : AppTheme.primary, width: 1.5),
+              ),
+              child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                Text(_flipped ? 'ANSWER / FORMULA' : 'TAP TO FLIP', style: const TextStyle(fontSize: 11, letterSpacing: 1, color: AppTheme.accent, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 14),
+                Text(_flipped ? card.back : card.front, textAlign: TextAlign.center, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+              ]),
+            ),
+          ),
+          const SizedBox(height: 20),
+          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+            OutlinedButton.icon(onPressed: () => setState(() { _cardIndex = (_cardIndex - 1 + cards.length) % cards.length; _flipped = false; }), icon: const Icon(Icons.arrow_back_rounded), label: const Text('Prev')),
+            ElevatedButton.icon(onPressed: () => setState(() { _cardIndex = (_cardIndex + 1) % cards.length; _flipped = false; }), icon: const Icon(Icons.arrow_forward_rounded), label: const Text('Next')),
+          ]),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildQuiz() {
+    final questions = FlashcardsQuizData.quizzes[widget.subject.id] ?? [];
+    if (questions.isEmpty) return const Center(child: Text('No quiz questions yet.'));
+    if (_finished) {
+      return Center(child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+        const Icon(Icons.emoji_events_rounded, size: 64, color: AppTheme.accent),
+        const SizedBox(height: 12),
+        Text('Score: $_score / ${questions.length}', style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 8),
+        const Text('Incorrect answers are saved to Weak Chapters.', style: TextStyle(color: AppTheme.textSecondary, fontSize: 12)),
+        const SizedBox(height: 20),
+        ElevatedButton(onPressed: () => setState(() { _qIndex = 0; _score = 0; _picked = null; _finished = false; }), child: const Text('Restart Quiz')),
+      ]));
+    }
+    final q = questions[_qIndex];
+    return ListView(padding: const EdgeInsets.all(16), children: [
+      Text('Chapter: ${q.chapter}', style: const TextStyle(fontSize: 12, color: AppTheme.secondary)),
+      const SizedBox(height: 8),
+      Text('Q${_qIndex + 1}/${questions.length}: ${q.question}', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+      const SizedBox(height: 16),
+      ...q.options.asMap().entries.map((opt) {
+        final isSelected = _picked == opt.key;
+        Color? borderColor;
+        if (_picked != null) { if (opt.key == q.correctIndex) borderColor = AppTheme.secondary; else if (isSelected) borderColor = Colors.redAccent; }
+        return Container(
+          margin: const EdgeInsets.only(bottom: 10),
+          decoration: BoxDecoration(color: AppTheme.surface, borderRadius: BorderRadius.circular(12), border: borderColor != null ? Border.all(color: borderColor, width: 1.5) : null),
+          child: ListTile(
+            title: Text(opt.value),
+            onTap: _picked != null ? null : () {
+              final correct = opt.key == q.correctIndex;
+              context.read<QuizProvider>().recordAnswer(widget.subject.id, q.chapter, correct);
+              setState(() { _picked = opt.key; if (correct) _score++; });
+            },
+          ),
+        );
+      }),
+      if (_picked != null) ElevatedButton(
+        onPressed: () => setState(() { if (_qIndex + 1 < questions.length) { _qIndex++; _picked = null; } else { _finished = true; } }),
+        child: Text(_qIndex + 1 < questions.length ? 'Next Question' : 'See Result'),
+      ),
+    ]);
+  }
+
+  Widget _buildWeakChapters() {
+    final weak = context.watch<QuizProvider>().weakChaptersForSubject(widget.subject.id);
+    if (weak.isEmpty) return const Center(child: Padding(padding: EdgeInsets.all(24), child: Text('No weak chapters yet! Attempt MCQ quizzes — any wrong answers will show up here.', textAlign: TextAlign.center, style: TextStyle(color: AppTheme.textSecondary))));
+    return ListView.builder(
+      padding: const EdgeInsets.all(16), itemCount: weak.length,
+      itemBuilder: (_, i) => Container(
+        margin: const EdgeInsets.only(bottom: 10),
+        decoration: BoxDecoration(color: AppTheme.surface, borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.redAccent.withAlpha(110))),
+        child: ListTile(leading: const Icon(Icons.priority_high_rounded, color: Colors.redAccent), title: Text(weak[i].key), subtitle: Text('Missed ${weak[i].value} time(s)', style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary))),
+      ),
+    );
+  }
+}
+
+// ==================== screens/home_subjects_screen.dart ====================
+class HomeSubjectsScreen extends StatelessWidget {
+  const HomeSubjectsScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final daysLeft = context.watch<PlannerProvider>().daysRemaining;
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(colors: [AppTheme.primary, Color(0xFF4338CA)]),
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('SSC Board Exam Countdown', style: TextStyle(color: Colors.white70, fontSize: 13)),
+                  SizedBox(height: 4),
+                  Text('Stay Consistent!', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                ],
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                decoration: BoxDecoration(color: AppTheme.accent, borderRadius: BorderRadius.circular(12)),
+                child: Text('$daysLeft Days', style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 16)),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 20),
+        const Text('Your SSC Subjects', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 12),
+        ...SyllabusData.subjects.map((subject) => Container(
+          margin: const EdgeInsets.only(bottom: 12),
+          decoration: BoxDecoration(
+            color: AppTheme.surface,
+            borderRadius: BorderRadius.circular(16),
+            border: subject.isExtraFocus ? Border.all(color: AppTheme.accent, width: 1.5) : null,
+          ),
+          child: ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            leading: CircleAvatar(radius: 24, backgroundColor: subject.color.withAlpha(45), child: Icon(subject.icon, color: subject.color)),
+            title: Row(
+              children: [
+                Text(subject.name, style: const TextStyle(fontWeight: FontWeight.bold)),
+                if (subject.isExtraFocus) ...[
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(color: AppTheme.accent.withAlpha(40), borderRadius: BorderRadius.circular(8)),
+                    child: const Text('EXTRA FOCUS', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: AppTheme.accent)),
+                  ),
+                ],
+              ],
+            ),
+            subtitle: Padding(padding: const EdgeInsets.only(top: 4), child: Text(subject.subtitle, style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12))),
+            trailing: const Icon(Icons.arrow_forward_ios_rounded, size: 16),
+            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => SubjectDetailScreen(subject: subject))),
+          ),
+        )),
+        const SizedBox(height: 12),
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(color: AppTheme.secondary.withAlpha(25), borderRadius: BorderRadius.circular(12), border: Border.all(color: AppTheme.secondary.withAlpha(90))),
+          child: const Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.info_outline_rounded, color: AppTheme.secondary, size: 20),
+              SizedBox(width: 10),
+              Expanded(child: Text(AppConfig.verificationNote, style: TextStyle(fontSize: 12, color: AppTheme.textPrimary))),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+// ==================== screens/main_navigation_screen.dart ====================
+class MainNavigationScreen extends StatefulWidget {
+  const MainNavigationScreen({super.key});
+  @override
+  State<MainNavigationScreen> createState() => _MainNavigationScreenState();
+}
+
+class _MainNavigationScreenState extends State<MainNavigationScreen> {
+  int _selectedIndex = 0;
+  final List<Widget> _pages = const [HomeSubjectsScreen(), PlannerScreen(), DailyTestsScreen(), NotesAiScreen(), PomodoroScreen()];
+
+  @override
+  Widget build(BuildContext context) {
+    final appName = context.watch<AppSettingsProvider>().appName;
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(appName, style: const TextStyle(fontWeight: FontWeight.bold)),
+        actions: [
+          IconButton(icon: const Icon(Icons.notifications_none_rounded), tooltip: 'Notification Reminders',
+            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const RemindersScreen()))),
+        ],
+      ),
+      drawer: Drawer(child: ListView(padding: EdgeInsets.zero, children: [
+        DrawerHeader(decoration: const BoxDecoration(color: AppTheme.surface), child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.end, children: [
+          const Icon(Icons.school_rounded, color: AppTheme.primary, size: 40),
+          const SizedBox(height: 10),
+          Text(appName, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+          const Text('Maharashtra SSC Class 10', style: TextStyle(fontSize: 12, color: AppTheme.secondary)),
+        ])),
+        _item(Icons.menu_book_rounded, 'Subjects & Study Guide', 0),
+        _item(Icons.calendar_month_rounded, 'Study Planner', 1),
+        _item(Icons.quiz_rounded, 'Daily Tests', 2),
+        _item(Icons.auto_awesome_rounded, 'Notes & AI Doubt Solver', 3),
+        _item(Icons.timer_rounded, 'Pomodoro & Progress', 4),
+        const Divider(),
+        ListTile(leading: const Icon(Icons.notifications_active_rounded, color: AppTheme.secondary), title: const Text('Notification Reminders'),
+          onTap: () { Navigator.pop(context); Navigator.push(context, MaterialPageRoute(builder: (_) => const RemindersScreen())); }),
+        ListTile(leading: const Icon(Icons.tune_rounded, color: AppTheme.accent), title: const Text('App Customization', style: TextStyle(fontWeight: FontWeight.w600)),
+          subtitle: const Text('Change App Name & more', style: TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+          onTap: () { Navigator.pop(context); Navigator.push(context, MaterialPageRoute(builder: (_) => const AppCustomizationScreen())); }),
+      ])),
+      body: _pages[_selectedIndex],
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _selectedIndex, onDestinationSelected: (i) => setState(() => _selectedIndex = i),
+        destinations: const [
+          NavigationDestination(icon: Icon(Icons.menu_book_outlined), selectedIcon: Icon(Icons.menu_book_rounded), label: 'Subjects'),
+          NavigationDestination(icon: Icon(Icons.calendar_month_outlined), selectedIcon: Icon(Icons.calendar_month_rounded), label: 'Planner'),
+          NavigationDestination(icon: Icon(Icons.quiz_outlined), selectedIcon: Icon(Icons.quiz_rounded), label: 'Tests'),
+          NavigationDestination(icon: Icon(Icons.auto_awesome_outlined), selectedIcon: Icon(Icons.auto_awesome_rounded), label: 'AI Doubt'),
+          NavigationDestination(icon: Icon(Icons.timer_outlined), selectedIcon: Icon(Icons.timer_rounded), label: 'Timer'),
+        ],
+      ),
+    );
+  }
+
+  Widget _item(IconData icon, String title, int index) => ListTile(
+    leading: Icon(icon, color: _selectedIndex == index ? AppTheme.primary : null),
+    title: Text(title), selected: _selectedIndex == index,
+    onTap: () { setState(() => _selectedIndex = index); Navigator.pop(context); },
+  );
+}
+
+// ==================== screens/notes_ai_screen.dart ====================
+class NotesAiScreen extends StatefulWidget {
+  const NotesAiScreen({super.key});
+  @override
+  State<NotesAiScreen> createState() => _NotesAiScreenState();
+}
+
+class _NotesAiScreenState extends State<NotesAiScreen> with SingleTickerProviderStateMixin {
+  late TabController _tabController;
+  SubjectModel _chatSubject = SyllabusData.subjects.first;
+  final TextEditingController _chatCtrl = TextEditingController();
+  final List<Map<String, String>> _messages = [
+    {'role': 'ai', 'text': 'Namaste! Main tumhara SSC Class 10 AI Doubt Solver hoon. Maths, Science, English, Marathi ya Sanskrit ka koi bhi doubt Hinglish mein puchho!'}
+  ];
+  bool _loading = false;
+
+  SubjectModel _noteSubject = SyllabusData.subjects.first;
+  late String _noteChapter;
+  final TextEditingController _noteCtrl = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _tabController = TabController(length: 2, vsync: this);
+    _noteChapter = _noteSubject.chapters.first;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _loadCurrentNote());
+  }
+
+  void _loadCurrentNote() { _noteCtrl.text = context.read<NotesProvider>().getNote(_noteSubject.id, _noteChapter); }
+
+  Future<void> _sendDoubt() async {
+    final q = _chatCtrl.text.trim();
+    if (q.isEmpty || _loading) return;
+    setState(() { _messages.add({'role': 'user', 'text': q}); _chatCtrl.clear(); _loading = true; });
+    final reply = await GeminiService.askDoubt(subjectName: _chatSubject.name, question: q);
+    if (!mounted) return;
+    setState(() { _messages.add({'role': 'ai', 'text': reply}); _loading = false; });
+  }
+
+  @override
+  void dispose() { _tabController.dispose(); _chatCtrl.dispose(); _noteCtrl.dispose(); super.dispose(); }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(children: [
+      Container(color: AppTheme.surface, child: TabBar(controller: _tabController, indicatorColor: AppTheme.accent, tabs: const [Tab(text: 'AI Doubt Solver'), Tab(text: 'Chapter Notes')])),
+      Expanded(child: TabBarView(controller: _tabController, children: [_buildAiChatTab(), _buildNotesTab()])),
+    ]);
+  }
+
+  Widget _buildAiChatTab() {
+    return Column(children: [
+      Container(width: double.infinity, padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8), color: AppTheme.secondary.withAlpha(25), child: const Text(AppConfig.verificationNote, style: TextStyle(fontSize: 11))),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+        child: DropdownButtonFormField<SubjectModel>(value: _chatSubject, dropdownColor: AppTheme.surface, decoration: const InputDecoration(labelText: 'Doubt Subject', isDense: true),
+          items: SyllabusData.subjects.map((s) => DropdownMenuItem(value: s, child: Text(s.name))).toList(),
+          onChanged: (v) { if (v != null) setState(() => _chatSubject = v); }),
+      ),
+      Expanded(child: ListView.builder(
+        padding: const EdgeInsets.all(12), itemCount: _messages.length + (_loading ? 1 : 0),
+        itemBuilder: (_, i) {
+          if (_loading && i == _messages.length) return const Padding(padding: EdgeInsets.all(8), child: Text('Thinking step-by-step...', style: TextStyle(color: AppTheme.secondary, fontSize: 12)));
+          final msg = _messages[i], isUser = msg['role'] == 'user';
+          return Align(
+            alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+            child: Container(
+              margin: const EdgeInsets.only(bottom: 10), padding: const EdgeInsets.all(12), constraints: const BoxConstraints(maxWidth: 310),
+              decoration: BoxDecoration(color: isUser ? AppTheme.primary : AppTheme.surface, borderRadius: BorderRadius.circular(14)),
+              child: SelectableText(msg['text'] ?? '', style: const TextStyle(fontSize: 13.5, height: 1.4)),
+            ),
+          );
+        },
+      )),
+      Padding(padding: const EdgeInsets.all(10), child: Row(children: [
+        Expanded(child: TextField(controller: _chatCtrl, onSubmitted: (_) => _sendDoubt(), decoration: const InputDecoration(hintText: 'Apna doubt likho...', isDense: true))),
+        const SizedBox(width: 8),
+        IconButton.filled(onPressed: _sendDoubt, style: IconButton.styleFrom(backgroundColor: AppTheme.primary), icon: const Icon(Icons.send_rounded, color: Colors.white)),
+      ])),
+    ]);
+  }
+
+  Widget _buildNotesTab() {
+    return ListView(padding: const EdgeInsets.all(16), children: [
+      DropdownButtonFormField<SubjectModel>(value: _noteSubject, dropdownColor: AppTheme.surface, decoration: const InputDecoration(labelText: 'Select Subject'),
+        items: SyllabusData.subjects.map((s) => DropdownMenuItem(value: s, child: Text(s.name))).toList(),
+        onChanged: (v) { if (v != null) { setState(() { _noteSubject = v; _noteChapter = v.chapters.first; }); _loadCurrentNote(); } }),
+      const SizedBox(height: 12),
+      DropdownButtonFormField<String>(value: _noteChapter, isExpanded: true, dropdownColor: AppTheme.surface, decoration: const InputDecoration(labelText: 'Select Chapter'),
+        items: _noteSubject.chapters.map((c) => DropdownMenuItem(value: c, child: Text(c, overflow: TextOverflow.ellipsis))).toList(),
+        onChanged: (v) { if (v != null) { setState(() => _noteChapter = v); _loadCurrentNote(); } }),
+      const SizedBox(height: 14),
+      TextField(controller: _noteCtrl, maxLines: 10, decoration: const InputDecoration(labelText: 'Your Chapter Notes (Saved Offline)', alignLabelWithHint: true)),
+      const SizedBox(height: 14),
+      Row(children: [
+        Expanded(child: ElevatedButton.icon(onPressed: () async {
+          await context.read<NotesProvider>().saveNote(_noteSubject.id, _noteChapter, _noteCtrl.text);
+          if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Note saved offline!'), backgroundColor: AppTheme.secondary));
+        }, icon: const Icon(Icons.save_rounded), label: const Text('Save Note'))),
+        const SizedBox(width: 10),
+        OutlinedButton.icon(onPressed: () async { await context.read<NotesProvider>().deleteNote(_noteSubject.id, _noteChapter); _noteCtrl.clear(); }, icon: const Icon(Icons.delete_outline_rounded, color: Colors.redAccent), label: const Text('Clear')),
+      ]),
+    ]);
+  }
+}
+
+// ==================== screens/planner_screen.dart ====================
+class PlannerScreen extends StatefulWidget {
+  const PlannerScreen({super.key});
+  @override
+  State<PlannerScreen> createState() => _PlannerScreenState();
+}
+
+class _PlannerScreenState extends State<PlannerScreen> {
+  String _selectedSubjectId = SyllabusData.subjects.first.id;
+
+  void _showAddSlotDialog(BuildContext context) {
+    final timeCtrl = TextEditingController(text: '08:30 PM');
+    SubjectModel chosenSubj = SyllabusData.subjects.first;
+    String chosenChapter = chosenSubj.chapters.first;
+    showDialog(context: context, builder: (ctx) => StatefulBuilder(builder: (ctx, setM) => AlertDialog(
+      backgroundColor: AppTheme.surface, title: const Text('Add Daily Study Slot'),
+      content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        TextField(controller: timeCtrl, decoration: const InputDecoration(labelText: 'Time (e.g. 07:00 PM)')),
+        const SizedBox(height: 12),
+        DropdownButtonFormField<SubjectModel>(value: chosenSubj, dropdownColor: AppTheme.surface, decoration: const InputDecoration(labelText: 'Subject'),
+          items: SyllabusData.subjects.map((s) => DropdownMenuItem(value: s, child: Text(s.name))).toList(),
+          onChanged: (v) { if (v != null) setM(() { chosenSubj = v; chosenChapter = v.chapters.first; }); }),
+        const SizedBox(height: 12),
+        DropdownButtonFormField<String>(value: chosenChapter, isExpanded: true, dropdownColor: AppTheme.surface, decoration: const InputDecoration(labelText: 'Chapter'),
+          items: chosenSubj.chapters.map((c) => DropdownMenuItem(value: c, child: Text(c, overflow: TextOverflow.ellipsis))).toList(),
+          onChanged: (v) { if (v != null) setM(() => chosenChapter = v); }),
+      ])),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+        ElevatedButton(onPressed: () {
+          if (timeCtrl.text.trim().isNotEmpty) context.read<PlannerProvider>().addTimetableSlot(timeCtrl.text.trim(), chosenSubj.name, chosenChapter);
+          Navigator.pop(ctx);
+        }, child: const Text('Add')),
+      ],
+    )));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final planner = context.watch<PlannerProvider>();
+    final selectedSubject = SyllabusData.subjects.firstWhere((s) => s.id == _selectedSubjectId);
+    final overallPct = (planner.overallProgress * 100).round();
+
+    return ListView(padding: const EdgeInsets.all(16), children: [
+      Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(color: AppTheme.surface, borderRadius: BorderRadius.circular(16), border: Border.all(color: AppTheme.primary.withAlpha(100))),
+        child: Column(children: [
+          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+            Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('Board Exam Countdown', style: TextStyle(color: AppTheme.textSecondary, fontSize: 12)),
+              const SizedBox(height: 4),
+              Text('${planner.daysRemaining} Days Left', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: AppTheme.accent)),
+            ]),
+            TextButton.icon(onPressed: () async {
+              final picked = await showDatePicker(context: context, initialDate: planner.examDate, firstDate: DateTime.now(), lastDate: DateTime(2030));
+              if (picked != null && context.mounted) planner.updateExamDate(picked);
+            }, icon: const Icon(Icons.edit_calendar_rounded, size: 18), label: const Text('Set Date')),
+          ]),
+          const SizedBox(height: 12),
+          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+            const Text('Overall Syllabus Done', style: TextStyle(fontSize: 13)),
+            Text('$overallPct%', style: const TextStyle(fontWeight: FontWeight.bold, color: AppTheme.secondary)),
+          ]),
+          const SizedBox(height: 6),
+          ClipRRect(borderRadius: BorderRadius.circular(8), child: LinearProgressIndicator(value: planner.overallProgress, minHeight: 8, backgroundColor: AppTheme.background, valueColor: const AlwaysStoppedAnimation(AppTheme.secondary))),
+        ]),
+      ),
+      const SizedBox(height: 20),
+      Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+        const Text('Daily Timetable', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+        TextButton.icon(onPressed: () => _showAddSlotDialog(context), icon: const Icon(Icons.add_rounded, size: 18), label: const Text('Add Slot')),
+      ]),
+      ...planner.timetable.asMap().entries.map((entry) => Container(
+        margin: const EdgeInsets.only(bottom: 8),
+        decoration: BoxDecoration(color: AppTheme.surface, borderRadius: BorderRadius.circular(12)),
+        child: ListTile(
+          leading: Container(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6), decoration: BoxDecoration(color: AppTheme.primary.withAlpha(45), borderRadius: BorderRadius.circular(8)),
+            child: Text(entry.value['time'] ?? '', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: AppTheme.primary))),
+          title: Text(entry.value['subject'] ?? '', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
+          subtitle: Text(entry.value['chapter'] ?? '', style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+          trailing: IconButton(icon: const Icon(Icons.delete_outline_rounded, size: 18, color: Colors.redAccent), onPressed: () => planner.removeTimetableSlot(entry.key)),
+        ),
+      )),
+      const SizedBox(height: 20),
+      const Text('Syllabus Completion Tracker', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+      const SizedBox(height: 10),
+      SizedBox(
+        height: 40,
+        child: ListView(scrollDirection: Axis.horizontal, children: SyllabusData.subjects.map((s) => Padding(
+          padding: const EdgeInsets.only(right: 8),
+          child: ChoiceChip(label: Text('${s.name} (${(planner.subjectProgress(s) * 100).round()}%)'), selected: s.id == _selectedSubjectId, selectedColor: AppTheme.primary, onSelected: (_) => setState(() => _selectedSubjectId = s.id)),
+        )).toList()),
+      ),
+      const SizedBox(height: 12),
+      ...selectedSubject.chapters.map((chapter) {
+        final done = planner.isCompleted(selectedSubject.id, chapter);
+        return Container(
+          margin: const EdgeInsets.only(bottom: 6),
+          decoration: BoxDecoration(color: AppTheme.surface, borderRadius: BorderRadius.circular(12)),
+          child: CheckboxListTile(
+            value: done, activeColor: AppTheme.secondary,
+            title: Text(chapter, style: TextStyle(fontSize: 13, decoration: done ? TextDecoration.lineThrough : null, color: done ? AppTheme.textSecondary : AppTheme.textPrimary)),
+            onChanged: (_) => planner.toggleChapter(selectedSubject.id, chapter),
+          ),
+        );
+      }),
+    ]);
+  }
+}
+
+// ==================== screens/pomodoro_screen.dart ====================
+class PomodoroScreen extends StatelessWidget {
+  const PomodoroScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final pomo = context.watch<PomodoroProvider>();
+    final maxMinutes = pomo.weeklyMinutesBySubject.values.isEmpty ? 60 : pomo.weeklyMinutesBySubject.values.reduce((a, b) => a > b ? a : b).clamp(60, 1200);
+
+    return ListView(padding: const EdgeInsets.all(16), children: [
+      DropdownButtonFormField<String>(value: pomo.selectedSubjectId, dropdownColor: AppTheme.surface,
+        decoration: const InputDecoration(labelText: 'Studying Subject', prefixIcon: Icon(Icons.menu_book_rounded, color: AppTheme.primary)),
+        items: SyllabusData.subjects.map((s) => DropdownMenuItem(value: s.id, child: Text(s.name))).toList(),
+        onChanged: (v) { if (v != null) pomo.selectSubject(v); }),
+      const SizedBox(height: 16),
+      Container(
+        padding: const EdgeInsets.all(24),
+        decoration: BoxDecoration(color: AppTheme.surface, borderRadius: BorderRadius.circular(20), border: Border.all(color: pomo.isBreak ? AppTheme.secondary : AppTheme.primary, width: 1.5)),
+        child: Column(children: [
+          Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+            ChoiceChip(label: const Text('Study (25m)'), selected: !pomo.isBreak, selectedColor: AppTheme.primary, onSelected: (_) => pomo.switchMode(false)),
+            const SizedBox(width: 10),
+            ChoiceChip(label: const Text('Break (5m)'), selected: pomo.isBreak, selectedColor: AppTheme.secondary, onSelected: (_) => pomo.switchMode(true)),
+          ]),
+          const SizedBox(height: 24),
+          SizedBox(width: 170, height: 170, child: Stack(fit: StackFit.expand, children: [
+            CircularProgressIndicator(value: pomo.progress, strokeWidth: 10, backgroundColor: AppTheme.background, valueColor: AlwaysStoppedAnimation(pomo.isBreak ? AppTheme.secondary : AppTheme.accent)),
+            Center(child: Text(pomo.formattedTime, style: const TextStyle(fontSize: 36, fontWeight: FontWeight.bold))),
+          ])),
+          const SizedBox(height: 24),
+          Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+            ElevatedButton.icon(onPressed: pomo.toggleStartPause, icon: Icon(pomo.isRunning ? Icons.pause_rounded : Icons.play_arrow_rounded), label: Text(pomo.isRunning ? 'Pause' : 'Start')),
+            const SizedBox(width: 12),
+            OutlinedButton.icon(onPressed: pomo.resetTimer, icon: const Icon(Icons.refresh_rounded), label: const Text('Reset')),
+          ]),
+        ]),
+      ),
+      const SizedBox(height: 24),
+      const Text('Weekly Study Hours by Subject', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+      const SizedBox(height: 12),
+      Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(color: AppTheme.surface, borderRadius: BorderRadius.circular(16)),
+        child: Column(children: SyllabusData.subjects.map((s) {
+          final mins = pomo.weeklyMinutesBySubject[s.id] ?? 0;
+          return Padding(padding: const EdgeInsets.only(bottom: 12), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Text(s.name, style: const TextStyle(fontSize: 13)), Text('${(mins / 60).toStringAsFixed(1)} hrs ($mins min)', style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary))]),
+            const SizedBox(height: 5),
+            ClipRRect(borderRadius: BorderRadius.circular(6), child: LinearProgressIndicator(value: (mins / maxMinutes).clamp(0.0, 1.0), minHeight: 8, backgroundColor: AppTheme.background, valueColor: AlwaysStoppedAnimation(s.color))),
+          ]));
+        }).toList()),
+      ),
+    ]);
+  }
+}
+
+// ==================== screens/reminders_screen.dart ====================
+class RemindersScreen extends StatefulWidget {
+  const RemindersScreen({super.key});
+  @override
+  State<RemindersScreen> createState() => _RemindersScreenState();
+}
+
+class _RemindersScreenState extends State<RemindersScreen> {
+  late Box _box; bool _ready = false;
+  bool _studyEnabled = false; TimeOfDay _studyTime = const TimeOfDay(hour: 18, minute: 0);
+  bool _testEnabled = false; TimeOfDay _testTime = const TimeOfDay(hour: 20, minute: 30);
+
+  @override
+  void initState() { super.initState(); _loadSettings(); }
+
+  Future<void> _loadSettings() async {
+    _box = await Hive.openBox('reminders_box');
+    setState(() {
+      _studyEnabled = _box.get('study_enabled', defaultValue: false);
+      _studyTime = TimeOfDay(hour: _box.get('study_hour', defaultValue: 18), minute: _box.get('study_min', defaultValue: 0));
+      _testEnabled = _box.get('test_enabled', defaultValue: false);
+      _testTime = TimeOfDay(hour: _box.get('test_hour', defaultValue: 20), minute: _box.get('test_min', defaultValue: 30));
+      _ready = true;
+    });
+  }
+
+  Future<void> _saveAndApply() async {
+    final appName = context.read<AppSettingsProvider>().appName;
+    await _box.put('study_enabled', _studyEnabled); await _box.put('study_hour', _studyTime.hour); await _box.put('study_min', _studyTime.minute);
+    await _box.put('test_enabled', _testEnabled); await _box.put('test_hour', _testTime.hour); await _box.put('test_min', _testTime.minute);
+    if (_studyEnabled) { await NotificationService.scheduleDailyReminder(id: 101, title: '$appName • Study Time!', body: 'Start your SSC revision session & Pomodoro timer now.', time: _studyTime); } else { await NotificationService.cancelReminder(101); }
+    if (_testEnabled) { await NotificationService.scheduleDailyReminder(id: 102, title: '$appName • Daily Test Ready!', body: 'Complete today\'s Daily Test & English Grammar practice.', time: _testTime); } else { await NotificationService.cancelReminder(102); }
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Reminder settings saved!'), backgroundColor: AppTheme.secondary));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Notification Reminders')),
+      body: !_ready ? const Center(child: CircularProgressIndicator()) : ListView(padding: const EdgeInsets.all(16), children: [
+        _card('Daily Study Session Reminder', Icons.menu_book_rounded, AppTheme.primary, _studyEnabled, _studyTime, (v) => setState(() => _studyEnabled = v), () async { final p = await showTimePicker(context: context, initialTime: _studyTime); if (p != null) setState(() => _studyTime = p); }),
+        const SizedBox(height: 14),
+        _card('Daily Test Reminder', Icons.quiz_rounded, AppTheme.accent, _testEnabled, _testTime, (v) => setState(() => _testEnabled = v), () async { final p = await showTimePicker(context: context, initialTime: _testTime); if (p != null) setState(() => _testTime = p); }),
+        const SizedBox(height: 20),
+        ElevatedButton.icon(onPressed: _saveAndApply, icon: const Icon(Icons.notifications_active_rounded), label: const Text('Save Reminders')),
+      ]),
+    );
+  }
+
+  Widget _card(String title, IconData icon, Color color, bool enabled, TimeOfDay time, ValueChanged<bool> onToggle, VoidCallback onPick) => Container(
+    padding: const EdgeInsets.all(16), decoration: BoxDecoration(color: AppTheme.surface, borderRadius: BorderRadius.circular(16)),
+    child: Column(children: [
+      SwitchListTile(contentPadding: EdgeInsets.zero, secondary: Icon(icon, color: color), title: Text(title, style: const TextStyle(fontWeight: FontWeight.bold)), activeColor: AppTheme.secondary, value: enabled, onChanged: onToggle),
+      const Divider(),
+      ListTile(contentPadding: EdgeInsets.zero, title: const Text('Reminder Time'), trailing: TextButton.icon(onPressed: onPick, icon: const Icon(Icons.access_time_rounded), label: Text(time.format(context), style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)))),
+    ]),
+  );
+}
+
+// ==================== screens/splash_screen.dart ====================
+class SplashScreen extends StatefulWidget {
+  const SplashScreen({super.key});
+  @override
+  State<SplashScreen> createState() => _SplashScreenState();
+}
+
+class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMixin {
+  late AnimationController _introController;
+  late Animation<double> _textFade;
+  late Animation<Offset> _textSlide;
+  late Animation<double> _infinityDraw;
+  late Animation<double> _glowPulse;
+  bool _showAppBrand = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _introController = AnimationController(vsync: this, duration: const Duration(milliseconds: 2200));
+    _textFade = CurvedAnimation(parent: _introController, curve: const Interval(0.0, 0.45, curve: Curves.easeOut));
+    _textSlide = Tween<Offset>(begin: const Offset(0, 0.35), end: Offset.zero)
+        .animate(CurvedAnimation(parent: _introController, curve: const Interval(0.0, 0.45, curve: Curves.easeOutCubic)));
+    _infinityDraw = CurvedAnimation(parent: _introController, curve: const Interval(0.25, 0.90, curve: Curves.easeInOutCubic));
+    _glowPulse = Tween<double>(begin: 0.6, end: 1.0)
+        .animate(CurvedAnimation(parent: _introController, curve: const Interval(0.75, 1.0, curve: Curves.easeOut)));
+    _introController.forward();
+
+    Future.delayed(const Duration(milliseconds: 2500), () {
+      if (mounted) setState(() => _showAppBrand = true);
+    });
+    Future.delayed(const Duration(milliseconds: 4100), () {
+      if (!mounted) return;
+      Navigator.of(context).pushReplacement(PageRouteBuilder(
+        transitionDuration: const Duration(milliseconds: 500),
+        pageBuilder: (_, __, ___) => const MainNavigationScreen(),
+        transitionsBuilder: (_, anim, __, child) => FadeTransition(opacity: anim, child: child),
+      ));
+    });
+  }
+
+  @override
+  void dispose() { _introController.dispose(); super.dispose(); }
+
+  @override
+  Widget build(BuildContext context) {
+    final appName = context.watch<AppSettingsProvider>().appName;
+    return Scaffold(
+      backgroundColor: AppTheme.background,
+      body: Center(
+        child: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 550),
+          transitionBuilder: (child, animation) => FadeTransition(
+            opacity: animation,
+            child: ScaleTransition(scale: Tween<double>(begin: 0.94, end: 1.0).animate(animation), child: child),
+          ),
+          child: _showAppBrand ? _buildAppBrandStage(appName) : _buildInfinityIntroStage(),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildInfinityIntroStage() {
+    return AnimatedBuilder(
+      key: const ValueKey('infinity_intro'),
+      animation: _introController,
+      builder: (context, _) => Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          FadeTransition(
+            opacity: _textFade,
+            child: SlideTransition(
+              position: _textSlide,
+              child: Column(
+                children: [
+                  const Text('MADE BY', style: TextStyle(fontSize: 12, letterSpacing: 4, fontWeight: FontWeight.w500, color: AppTheme.textSecondary)),
+                  const SizedBox(height: 6),
+                  ShaderMask(
+                    shaderCallback: (bounds) => const LinearGradient(colors: [AppTheme.primary, AppTheme.secondary, AppTheme.accent]).createShader(bounds),
+                    child: const Text('Infinity', style: TextStyle(fontSize: 38, fontWeight: FontWeight.w800, letterSpacing: 1.5, color: Colors.white)),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 22),
+          SizedBox(
+            width: 150, height: 70,
+            child: CustomPaint(painter: _InfinitySymbolPainter(progress: _infinityDraw.value, glowIntensity: _glowPulse.value)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAppBrandStage(String appName) {
+    return Column(
+      key: const ValueKey('app_brand'),
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(24),
+          decoration: BoxDecoration(color: AppTheme.primary.withAlpha(40), shape: BoxShape.circle, border: Border.all(color: AppTheme.primary, width: 2)),
+          child: const Icon(Icons.school_rounded, size: 64, color: AppTheme.primary),
+        ),
+        const SizedBox(height: 24),
+        Text(appName, style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: AppTheme.textPrimary)),
+        const SizedBox(height: 8),
+        const Text('Maharashtra SSC Class 10 Companion', style: TextStyle(fontSize: 14, color: AppTheme.secondary)),
+      ],
+    );
+  }
+}
+
+class _InfinitySymbolPainter extends CustomPainter {
+  final double progress;
+  final double glowIntensity;
+  _InfinitySymbolPainter({required this.progress, required this.glowIntensity});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (progress <= 0) return;
+    final cx = size.width / 2, cy = size.height / 2, a = size.width * 0.40;
+    final fullPath = Path();
+    for (int i = 0; i <= 160; i++) {
+      final t = (i / 160) * 2 * math.pi;
+      final denom = 1 + math.pow(math.sin(t), 2);
+      final x = cx + (a * math.cos(t)) / denom;
+      final y = cy + (a * math.sin(t) * math.cos(t)) / denom;
+      i == 0 ? fullPath.moveTo(x, y) : fullPath.lineTo(x, y);
+    }
+    final metrics = fullPath.computeMetrics().toList();
+    if (metrics.isEmpty) return;
+    final metric = metrics.first;
+    final drawLen = metric.length * progress.clamp(0.0, 1.0);
+    final animatedPath = metric.extractPath(0, drawLen);
+    final rect = Rect.fromLTWH(0, 0, size.width, size.height);
+    const gradient = LinearGradient(colors: [AppTheme.primary, AppTheme.secondary, AppTheme.accent]);
+
+    canvas.drawPath(animatedPath, Paint()..shader = gradient.createShader(rect)..style = PaintingStyle.stroke..strokeWidth = 10..strokeCap = StrokeCap.round..maskFilter = MaskFilter.blur(BlurStyle.normal, 8 * glowIntensity));
+    canvas.drawPath(animatedPath, Paint()..shader = gradient.createShader(rect)..style = PaintingStyle.stroke..strokeWidth = 4.5..strokeCap = StrokeCap.round);
+
+    if (progress > 0.02 && progress < 0.99) {
+      final tangent = metric.getTangentForOffset(drawLen);
+      if (tangent != null) {
+        canvas.drawCircle(tangent.position, 4.5, Paint()..color = Colors.white..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4));
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _InfinitySymbolPainter old) => old.progress != progress || old.glowIntensity != glowIntensity;
+}
+
+// ==================== screens/study_guide_screen.dart ====================
+class StudyGuideScreen extends StatelessWidget {
+  final SubjectModel subject;
+  const StudyGuideScreen({super.key, required this.subject});
+
+  @override
+  Widget build(BuildContext context) {
+    final guide = StudyGuideData.guides[subject.id]!;
+    return Scaffold(
+      appBar: AppBar(title: Text('How to Study ${subject.name}')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          _card('Best Study Method', Icons.lightbulb_rounded, AppTheme.accent, Text(guide.bestMethod, style: const TextStyle(height: 1.45))),
+          _card('Chapter-wise Tips & Priority', Icons.star_rounded, AppTheme.primary, _bullets(guide.chapterWiseTips)),
+          _card('Exam Strategy & Paper Pattern', Icons.assignment_rounded, AppTheme.secondary, Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(guide.paperPattern, style: const TextStyle(height: 1.45)),
+              const SizedBox(height: 10),
+              const Text('Time Management:', style: TextStyle(fontWeight: FontWeight.bold, color: AppTheme.secondary)),
+              const SizedBox(height: 4),
+              Text(guide.timeManagement, style: const TextStyle(height: 1.45)),
+            ],
+          )),
+          _card('Common Mistakes to Avoid', Icons.warning_amber_rounded, Colors.redAccent, _bullets(guide.commonMistakes)),
+          _card('Simple Weekly Revision Plan', Icons.calendar_today_rounded, AppTheme.primary, _bullets(guide.weeklyPlan)),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(color: AppTheme.secondary.withAlpha(25), borderRadius: BorderRadius.circular(12), border: Border.all(color: AppTheme.secondary.withAlpha(90))),
+            child: const Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Icon(Icons.verified_user_outlined, color: AppTheme.secondary, size: 20),
+              SizedBox(width: 10),
+              Expanded(child: Text(AppConfig.verificationNote, style: TextStyle(fontSize: 12))),
+            ]),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _card(String title, IconData icon, Color color, Widget child) => Container(
+    margin: const EdgeInsets.only(bottom: 14), padding: const EdgeInsets.all(16),
+    decoration: BoxDecoration(color: AppTheme.surface, borderRadius: BorderRadius.circular(16)),
+    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Row(children: [Icon(icon, color: color, size: 20), const SizedBox(width: 8), Text(title, style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: color))]),
+      const SizedBox(height: 10), child,
+    ]),
+  );
+
+  Widget _bullets(List<String> items) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: items.map((e) => Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [const Text('• ', style: TextStyle(fontWeight: FontWeight.bold)), Expanded(child: Text(e, style: const TextStyle(height: 1.4)))]),
+    )).toList(),
+  );
+}
+
+// ==================== screens/subject_detail_screen.dart ====================
+class SubjectDetailScreen extends StatelessWidget {
+  final SubjectModel subject;
+  const SubjectDetailScreen({super.key, required this.subject});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(subject.name)),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(color: subject.color.withAlpha(35), borderRadius: BorderRadius.circular(16), border: Border.all(color: subject.color.withAlpha(120))),
+            child: Row(
+              children: [
+                Icon(subject.icon, color: subject.color, size: 36),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(subject.subtitle, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
+                      const SizedBox(height: 4),
+                      Text('Daily Test: ${subject.dailyTestMarks} Marks • ${subject.chapters.length} Chapters', style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(child: _tile(Icons.lightbulb_rounded, 'Study Guide', AppTheme.accent, () => Navigator.push(context, MaterialPageRoute(builder: (_) => StudyGuideScreen(subject: subject))))),
+              const SizedBox(width: 10),
+              Expanded(child: _tile(Icons.style_rounded, 'Flashcards & Quiz', AppTheme.primary, () => Navigator.push(context, MaterialPageRoute(builder: (_) => FlashcardsQuizScreen(subject: subject))))),
+            ],
+          ),
+          const SizedBox(height: 10),
+          _tile(Icons.picture_as_pdf_rounded, 'Last 5 Years Board Papers (PDF)', AppTheme.secondary, () => Navigator.push(context, MaterialPageRoute(builder: (_) => BoardPapersScreen(subject: subject)))),
+          const SizedBox(height: 20),
+          const Text('Balbharati Chapters', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 10),
+          ...subject.chapters.map((chapter) => Container(
+            margin: const EdgeInsets.only(bottom: 8),
+            decoration: BoxDecoration(color: AppTheme.surface, borderRadius: BorderRadius.circular(12)),
+            child: ListTile(
+              leading: CircleAvatar(backgroundColor: subject.color.withAlpha(40), child: Icon(Icons.book_outlined, color: subject.color, size: 18)),
+              title: Text(chapter, style: const TextStyle(fontSize: 14)),
+            ),
+          )),
+        ],
+      ),
+    );
+  }
+
+  Widget _tile(IconData icon, String label, Color color, VoidCallback onTap) {
+    return InkWell(
+      onTap: onTap, borderRadius: BorderRadius.circular(14),
+      child: Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(color: AppTheme.surface, borderRadius: BorderRadius.circular(14), border: Border.all(color: color.withAlpha(90))),
+        child: Row(children: [Icon(icon, color: color, size: 22), const SizedBox(width: 10), Expanded(child: Text(label, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)))]),
+      ),
+    );
+  }
+}
+```
